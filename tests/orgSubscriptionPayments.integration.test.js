@@ -105,14 +105,14 @@ describe('Everybody step 3 — plan checkout and renewals (integration)', { skip
         return { reference, authorizationUrl: `https://pay.test/${reference}` };
       },
       verify: async (reference) => ({
-        status: 'success',
+        status: fakeState.pending ? 'pending' : 'success',
         amountKobo: fakeState.amounts.get(reference) ?? 0,
         currency: 'NGN',
         transactionId: `tx_${reference}`,
         paidAt: new Date(),
       }),
       fetch: async (reference) => ({
-        status: 'success',
+        status: fakeState.pending ? 'pending' : 'success',
         amountKobo: fakeState.amounts.get(reference) ?? 0,
         currency: 'NGN',
         transactionId: `tx_${reference}`,
@@ -176,6 +176,24 @@ describe('Everybody step 3 — plan checkout and renewals (integration)', { skip
     const verified = await c.call('GET', `/api/v1/everybody/payments/verify?reference=${res.json.reference}`);
     assert.equal(verified.status, 200, JSON.stringify(verified.json));
     assert.equal((await currentSub(c, orgId)).planKey, 'studio');
+  });
+
+  it('an unpaid checkout can be cancelled, and then it stays cancelled', async () => {
+    const { c } = await registerLogin();
+    const orgId = await mkOrg(c);
+    const free = await currentSub(c, orgId);
+    const res = await c.call('POST', `/api/v1/everybody/organizations/${orgId}/subscriptions/${free.id}/checkout`, {
+      body: { paymentMethod: 'paystack_checkout', planKey: 'pro' },
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+    });
+    assert.equal(res.status, 201, JSON.stringify(res.json));
+    fakeState.pending = true;
+    const cancel = await c.call('POST', `/api/v1/everybody/organizations/${orgId}/subscriptions/${free.id}/checkout/cancel`, { body: { reference: res.json.reference } });
+    fakeState.pending = false;
+    assert.equal(cancel.status, 200, JSON.stringify(cancel.json));
+    assert.equal(cancel.json.status, 'abandoned');
+    assert.equal(cancel.json.cancelled, true);
+    assert.equal((await currentSub(c, orgId)).planKey, 'free');
   });
 
   it('a downgrade is scheduled for the period end and charges nothing', async () => {

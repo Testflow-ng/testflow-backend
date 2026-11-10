@@ -446,6 +446,30 @@ export const getSubscriptionPaymentStatus = async (userId, { orgId, reference, r
   return { status: 'pending', payment, subscription: sub, refreshed: true, providerStatus: provider.rawStatus ?? null };
 };
 
+/**
+ * Cancel a checkout the owner no longer wants to pay. Only an unpaid payment can be cancelled, and
+ * the provider is asked first: money that already arrived is activated, never cancelled.
+ */
+export const cancelSubscriptionPayment = async (userId, { orgId, reference }) => {
+  const payment = await SubscriptionPayment.findOne({ reference });
+  if (!payment) throw new AppError(404, 'PAYMENT_NOT_FOUND', 'That payment does not exist.');
+  await assertPaymentAccess(userId, payment);
+  assertPaymentInOrg(payment, orgId);
+  if (payment.status === 'initialized') {
+    try {
+      const provider = await (fetchOrgTransaction ? fetchOrgTransaction(reference) : verifyOrgTransaction(reference));
+      if (provider.status === 'success') {
+        const settled = await settlePaid(payment, provider);
+        return { ...settled, cancelled: false };
+      }
+    } catch { /* provider unreachable: nothing was confirmed, so cancelling is safe */ }
+    await SubscriptionPayment.updateOne({ _id: payment._id, status: 'initialized' }, { $set: { status: 'abandoned' } });
+    return { status: 'abandoned', cancelled: true, reference };
+  }
+  if (payment.status === 'paid') return { status: 'paid', cancelled: false, reference };
+  return { status: payment.status, cancelled: payment.status === 'abandoned', reference };
+};
+
 /** Checkout recovery by payment reference (org-scoped). Never creates a new provider transaction. */
 export const getCheckoutByReference = async (userId, { orgId, reference }) => {
   await requireWritableSubscription(orgId);
