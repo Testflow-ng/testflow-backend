@@ -101,6 +101,16 @@ router.get(
   orgCtrl.paymentStatus,
 );
 
+/** POST /api/v1/everybody/organizations/:organizationId/subscriptions/:id/checkout/cancel
+ *  body: { reference }. Cancels an unpaid checkout; a payment that already arrived is kept. Owner or admin.
+ */
+router.post(
+  '/organizations/:organizationId/subscriptions/:id/checkout/cancel',
+  authenticate,
+  requireOrgRole('owner', 'admin'),
+  orgCtrl.cancelCheckout,
+);
+
 /** GET /api/v1/everybody/organizations/:organizationId/subscriptions/:id/checkout-status?reference=
  *  Recovery for an existing checkout/payment reference (transfer instructions included). No new init.
  *  Auth: owner or admin.
