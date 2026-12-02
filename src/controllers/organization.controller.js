@@ -189,6 +189,14 @@ export const checkoutStatus = asyncHandler(async (req, res) => {
   res.json(result);
 });
 
+export const cancelCheckout = asyncHandler(async (req, res) => {
+  const reference = req.body?.reference;
+  if (!reference) throw new AppError(400, 'VALIDATION_ERROR', 'Reference required.');
+  const result = await subs.cancelSubscriptionPayment(req.user._id, { orgId: req.org._id, reference });
+  await recordAction({ actorId: req.user._id, action: 'SUBSCRIPTION_CHECKOUT_CANCELLED', targetId: req.org._id, targetType: 'Organization', metadata: { reference, cancelled: result.cancelled }, req });
+  res.json({ status: result.status, cancelled: result.cancelled });
+});
+
 const loadOwnSub = async (req) => {
   const sub = await Subscription.findOne({ _id: req.params.id, organization: req.org._id });
   if (!sub) throw new AppError(404, 'NOT_FOUND', 'Subscription not found.');
