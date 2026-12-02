@@ -11,6 +11,9 @@ import {
   emailOnlySchema,
   verifyEmailSchema,
   resetPasswordSchema,
+  googleMobileSchema,
+  updateProfileSchema,
+  deleteAccountSchema,
 } from '../validators/auth.schema.js';
 import { membershipSchema, switchProductSchema, oauthAuthorizeSchema, oauthTokenSchema } from '../validators/identity.schema.js';
 
@@ -43,6 +46,7 @@ router.post('/memberships', loginIpLimiter, optionalAuthenticate, validate(membe
 router.post('/switch-product', authenticate, validate(switchProductSchema), auth.switchProduct);
 router.get('/google', redirectLimiter, auth.googleStart);
 router.get('/google/callback', redirectLimiter, auth.googleCallback);
+router.post('/google/mobile', loginIpLimiter, validate(googleMobileSchema), auth.googleMobile);
 router.get('/testflow/consent', redirectLimiter, authenticate, auth.testflowConsent);
 router.get('/testflow/callback', redirectLimiter, auth.testflowCallback);
 router.post('/oauth/authorize', exchangeLimiter, authenticate, validate(oauthAuthorizeSchema), auth.oauthAuthorize);
@@ -53,7 +57,10 @@ router.post('/resend-verification', emailLimiter, validate(emailOnlySchema), aut
 router.post('/forgot-password', emailLimiter, validate(emailOnlySchema), auth.forgotPassword);
 router.post('/reset-password', resetPasswordLimiter, validate(resetPasswordSchema), auth.resetPassword);
 
-router.patch('/profile', authenticate, auth.updateProfile);
+router.patch('/profile', authenticate, validate(updateProfileSchema), auth.updateProfile);
+// Per account, so a stolen session can't guess the password forever.
+const deleteLimiter = sharedRateLimit({ name: 'auth-delete', windowMs: WINDOW, max: 5, key: (r) => String(r.user?._id) });
+router.post('/delete-account', authenticate, deleteLimiter, validate(deleteAccountSchema), auth.deleteAccount);
 const avatarUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 1 } });
 const singleAvatar = (req, res, next) => {
   avatarUpload.any()(req, res, (err) => {

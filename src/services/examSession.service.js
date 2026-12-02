@@ -355,9 +355,22 @@ export const getResult = async (studentId, id) => {
   return toResultView(session);
 };
 
-export const listSessions = async (studentId) => {
-  const sessions = await ExamSession.find({ student: studentId }).sort({ createdAt: -1 }).limit(50);
-  return sessions.map(toSummary);
+/**
+ * One page of a student's sessions, newest first. One extra row is read to know whether an older
+ * page exists, so `hasMore` costs no count query. `subject` narrows to one course code.
+ */
+export const listSessions = async (studentId, { page = 1, limit = 50, subject } = {}) => {
+  const filter = { student: studentId };
+  if (subject) filter.subjectCode = subject.toUpperCase();
+  const rows = await ExamSession.find(filter)
+    .sort({ createdAt: -1, _id: -1 })
+    .skip((page - 1) * limit)
+    .limit(limit + 1);
+  return {
+    sessions: rows.slice(0, limit).map(toSummary),
+    page,
+    hasMore: rows.length > limit,
+  };
 };
 
 export const getStats = async (studentId) => {

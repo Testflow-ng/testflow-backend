@@ -166,6 +166,15 @@ export const updateProfile = asyncHandler(async (req, res) => {
   res.status(200).json({ user });
 });
 
+/** POST /api/auth/delete-account — the student closes their own account. */
+export const deleteAccount = asyncHandler(async (req, res) => {
+  const { deleteOwnAccount } = await import('../services/accountDeletion.service.js');
+  const user = await deleteOwnAccount(req.user._id, req.body);
+  await recordAction({ actorId: user._id, action: 'DELETE_OWN_ACCOUNT', targetId: user._id, targetType: 'User', metadata: { via: req.body.password ? 'password' : 'google' }, req });
+  clearAuthCookies(res);
+  res.status(204).send();
+});
+
 export const uploadAvatar = asyncHandler(async (req, res) => {
   const { uploadAvatar: saveAvatar } = await import('../services/avatar.service.js');
   const user = await saveAvatar(req.user, req.file);
@@ -215,6 +224,13 @@ export const googleCallback = asyncHandler(async (req, res) => {
     } catch { /* an expired state falls back to the main sign-in page */ }
     return res.redirect(back);
   }
+});
+
+/** POST /api/auth/google/mobile — the app's native Google sheet sends its ID token; sign in like /login. */
+export const googleMobile = asyncHandler(async (req, res) => {
+  const user = await google.userFromProfile(await google.profileFromIdToken(req.body.idToken), req);
+  await recordAction({ actorId: user._id, action: 'AUTH_LOGIN', targetId: user._id, targetType: 'User', metadata: { via: 'google-mobile' }, req });
+  await sendSession(res, 200, user, defaultActiveProduct(user));
 });
 
 /** GET /api/auth/testflow/callback — the authorize page's redirect; hands the code on to the organisation site. */

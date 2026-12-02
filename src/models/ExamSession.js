@@ -49,6 +49,9 @@ const examSessionSchema = new mongoose.Schema(
     // The token in the public result link. Opaque on purpose: the attempt id is never the thing
     // in the URL, and clearing this field is what revokes a link. Absent until a student shares.
     shareToken: { type: String },
+    // Set on papers sat offline: the phone's own id for the attempt, so a
+    // retried upload lands once. Absent on papers sat online.
+    clientId: { type: String, trim: true, maxlength: 80 },
   },
   { timestamps: true },
 );
@@ -60,6 +63,13 @@ examSessionSchema.index(
   { unique: true, partialFilterExpression: { status: 'in_progress' } },
 );
 examSessionSchema.index({ student: 1, createdAt: -1 });
+// One stored attempt per offline paper, however many times the phone retries.
+examSessionSchema.index(
+  { student: 1, clientId: 1 },
+  { unique: true, partialFilterExpression: { clientId: { $type: 'string' } } },
+);
+// The phone's sync pull: what changed for this student since its last copy.
+examSessionSchema.index({ student: 1, updatedAt: 1, _id: 1 });
 // Looking a shared attempt up by token, and never handing the same token to two attempts.
 examSessionSchema.index({ shareToken: 1 }, { unique: true, sparse: true });
 

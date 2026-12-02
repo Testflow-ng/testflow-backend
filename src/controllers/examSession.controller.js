@@ -45,8 +45,8 @@ export const shareSession = asyncHandler(async (req, res) => {
 });
 
 export const listSessions = asyncHandler(async (req, res) => {
-  const sessions = await sessionService.listSessions(req.user._id);
-  res.json({ sessions });
+  const { page, limit, subject } = req.query;
+  res.json(await sessionService.listSessions(req.user._id, { page, limit, subject }));
 });
 
 export const getStats = asyncHandler(async (req, res) => {
