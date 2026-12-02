@@ -7,6 +7,7 @@ import questionBookmarkRoutes from './questionBookmark.routes.js';
 import libraryRoutes from './library.routes.js';
 import leaderboardRoutes from './leaderboard.routes.js';
 import examSessionRoutes from './examSession.routes.js';
+import syncRoutes from './sync.routes.js';
 import feedbackRoutes from './feedback.routes.js';
 import postUtmeRoutes from './postUtme.routes.js';
 import liveCbtRoutes from './liveCbt.routes.js';
@@ -45,6 +46,7 @@ router.use('/question-bookmarks', questionBookmarkRoutes);
 // browsing, bookmarking and progress are not.
 router.use('/library', libraryRoutes);
 router.use('/exam-sessions', examSessionRoutes);
+router.use('/sync', syncRoutes);
 router.use('/feedback', feedbackRoutes);
 router.use('/post-utme', postUtmeRoutes);
 router.use('/live-cbt', liveCbtRoutes);
