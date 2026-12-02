@@ -58,10 +58,36 @@ export const emailOnlySchema = z.object({
   body: z.object({ email }).strict(),
 });
 
+export const googleMobileSchema = z.object({
+  body: z.object({ idToken: z.string().min(20).max(4096) }).strict(),
+});
+
 export const verifyEmailSchema = z.object({
   body: z.object({ token }).strict(),
 });
 
 export const resetPasswordSchema = z.object({
   body: z.object({ token, password }).strict(),
+});
+
+// Only these two can be changed here. The photo is set by the upload endpoint,
+// never as a free-form link from the client.
+export const updateProfileSchema = z.object({
+  body: z.object({
+    fullName: fullName.optional(),
+    showOnLeaderboard: z.boolean().optional(),
+  }),
+});
+
+// Confirm with the password, or (for Google accounts) a fresh Google ID token.
+export const deleteAccountSchema = z.object({
+  body: z
+    .object({
+      password: z.string().min(1).max(72).optional(),
+      googleIdToken: z.string().min(20).max(4096).optional(),
+    })
+    .strict()
+    .refine((b) => Boolean(b.password) !== Boolean(b.googleIdToken), {
+      message: 'Confirm with your password or with Google.',
+    }),
 });

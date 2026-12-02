@@ -2,6 +2,15 @@ import { z } from 'zod';
 
 const objectId = z.string().regex(/^[0-9a-fA-F]{24}$/, 'Invalid id');
 
+export const listSessionsSchema = z.object({
+  query: z.object({
+    page: z.coerce.number().int().min(1).max(10000).default(1),
+    // 50 with no limit sent: what the website has always received from this endpoint.
+    limit: z.coerce.number().int().min(1).max(50).default(50),
+    subject: z.string().trim().min(1).max(24).optional(),
+  }),
+});
+
 export const startSessionSchema = z.object({
   body: z
     .object({

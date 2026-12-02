@@ -81,6 +81,50 @@ const profileFromCode = async (code) => {
   };
 };
 
+const CERTS_URL = 'https://www.googleapis.com/oauth2/v1/certs';
+const ISSUERS = ['accounts.google.com', 'https://accounts.google.com'];
+let certCache = { keys: null, expiresAt: 0 };
+
+/** Google's current signing keys, kept until the response's max-age runs out. */
+const googleCerts = async () => {
+  if (certCache.keys && Date.now() < certCache.expiresAt) return certCache.keys;
+  const res = await fetch(CERTS_URL);
+  if (!res.ok) throw new AppError(503, 'GOOGLE_UNAVAILABLE', 'Google sign-in is not available right now. Try again in a moment.');
+  const maxAge = Number(/max-age=(\d+)/.exec(res.headers.get('cache-control') ?? '')?.[1] ?? 0);
+  certCache = { keys: await res.json(), expiresAt: Date.now() + Math.max(maxAge, 60) * 1000 };
+  return certCache.keys;
+};
+
+export const resetGoogleCertCache = () => {
+  certCache = { keys: null, expiresAt: 0 };
+};
+
+/**
+ * Check an ID token the phone got from Google's own sign-in sheet. Unlike the web flow, this token
+ * comes from the client, so its signature, audience, issuer and expiry are all verified here.
+ */
+export const profileFromIdToken = async (idToken, audience = config.GOOGLE_CLIENT_ID) => {
+  if (!audience) throw new AppError(503, 'GOOGLE_DISABLED', 'Google sign-in is not set up.');
+  const unverified = jwt.decode(idToken, { complete: true });
+  const key = unverified?.header?.kid ? (await googleCerts())[unverified.header.kid] : null;
+  if (!key) throw new AppError(401, 'GOOGLE_TOKEN_INVALID', 'Google sign-in did not go through. Try again.');
+
+  let claims;
+  try {
+    claims = jwt.verify(idToken, key, { algorithms: ['RS256'], audience, issuer: ISSUERS });
+  } catch {
+    throw new AppError(401, 'GOOGLE_TOKEN_INVALID', 'Google sign-in did not go through. Try again.');
+  }
+  if (!claims.email || claims.email_verified !== true) {
+    throw new AppError(401, 'GOOGLE_UNVERIFIED', 'Google could not confirm this email address.');
+  }
+  return {
+    email: claims.email.toLowerCase(),
+    fullName: claims.name || claims.email.split('@')[0],
+    avatarUrl: claims.picture || null,
+  };
+};
+
 /** Find the account for a Google profile, or make one. A new account is a student account. */
 export const userFromProfile = async ({ email, fullName, avatarUrl }, req) => {
   let user = await User.findOne({ email }).select('+tokenVersion');
