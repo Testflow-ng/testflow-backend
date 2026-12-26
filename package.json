@@ -21,7 +21,9 @@
     "test:db:down": "docker compose -f docker-compose.test.yml down",
     "test:db:status": "node --env-file=.env.test scripts/test-db-status.mjs",
     "test:db:reset": "node --env-file=.env.test scripts/test-db-reset.mjs",
-    "format": "prettier --write src"
+    "format": "prettier --write src",
+    "seed:founder": "node src/scripts/seed-founder.js",
+    "promote:super-admin": "node src/scripts/promote-super-admin.js"
   },
   "dependencies": {
     "bcryptjs": "^3.0.2",

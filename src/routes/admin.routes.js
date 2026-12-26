@@ -48,10 +48,10 @@ router.post('/retention/sweep', admin.triggerRetentionSweep);
 router.get('/library/material-requests', validate(listMaterialRequestsSchema), publicLibrary.listMaterialRequests);
 router.patch('/library/material-requests/:id', validate(materialRequestStatusSchema), publicLibrary.setMaterialRequestStatus);
 
-// MCP service tokens (Super Admin only; plaintext shown once at creation)
-router.get('/api-tokens', authorize('super_admin'), apiTokens.listTokens);
-router.post('/api-tokens', authorize('super_admin'), apiTokens.createToken);
-router.delete('/api-tokens/:id', authorize('super_admin'), apiTokens.revokeToken);
+// MCP service tokens (admins: own read+draft tokens; publish/write scopes super-admin only)
+router.get('/api-tokens', apiTokens.listTokens);
+router.post('/api-tokens', apiTokens.createToken);
+router.delete('/api-tokens/:id', apiTokens.revokeToken);
 
 // Email diagnostics (Super Admin only; status is a dry run, test mails only the requester)
 router.get('/email/status', authorize('super_admin'), emailAdmin.getEmailStatus);
