@@ -40,6 +40,11 @@ const DEFAULT_STUDENT_PLANS = [
 const settingsSchema = new mongoose.Schema(
   {
     isPostUtmeActive: { type: Boolean, default: true },
+    // Student library open to everyone (Daniel, 2026-12-26). Admin toggle in
+    // Admin > Settings; false re-gates the shelf to the "Adding books" state.
+    // Slides/notes free read, downloads pass, paid books paid stay in
+    // src/config/libraryAccess.js regardless of this switch.
+    isLibraryOpen: { type: Boolean, default: true },
     postUtmePrice: { type: Number, default: 2000 }, // Example default
     paymentAccountNumber: { type: String, default: '1234567890' },
     paymentBankName: { type: String, default: 'Test Bank' },
