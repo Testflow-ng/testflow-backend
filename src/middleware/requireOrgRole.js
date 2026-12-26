@@ -2,6 +2,7 @@ import { Organization } from '../models/Organization.js';
 import { OrgMembership } from '../models/OrgMembership.js';
 import { AppError } from '../utils/AppError.js';
 import { asyncHandler } from './asyncHandler.js';
+import { ensureOwnerMembership } from '../services/orgMembership.service.js';
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
@@ -19,7 +20,9 @@ export const requireOrgRole = (...allowed) =>
     const org = await Organization.findById(organizationId).lean();
     if (!org) throw new AppError(404, 'NOT_FOUND', 'Organization not found.');
 
-    const membership = await OrgMembership.findOne({
+    // The recorded owner always has owner access, even if their membership
+    // row is missing or was demoted by older data. This repairs that row.
+    const membership = (await ensureOwnerMembership(org, req.user._id)) ?? await OrgMembership.findOne({
       organization: org._id,
       user: req.user._id,
       status: 'active',

@@ -14,6 +14,7 @@ import { RESERVED_SLUGS } from '../validators/everybody.schema.js';
 // namespace (`orgs.subView`, `orgs.entitlementsFor`) instead of reaching into two services.
 import { entitlementsFor, ensureFreeSubscription } from './entitlements.js';
 import { grantTrialIfEligible } from './orgTrial.service.js';
+import { ensureOwnerMembership, ORG_STAFF_ROLES } from './orgMembership.service.js';
 export { entitlementsFor, ensureFreeSubscription };
 
 
@@ -121,14 +122,21 @@ export const createOrganization = async (user, { name, slug, contactEmail, timez
 
 export const listMyOrganizations = async (userId, { page = 1, limit = 20 } = {}) => {
   const skip = (page - 1) * limit;
-  const memberships = await OrgMembership.find({ user: userId, status: 'active' })
+  // Repair owned orgs first so a missing/demoted owner membership cannot
+  // hide the workspace. This list feeds the organisation console, so it
+  // only returns staff memberships: student/examiner rows must never be
+  // picked as the workspace and then fail every management call with 403.
+  const owned = await Organization.find({ ownerUser: userId }).select('_id ownerUser').lean();
+  await Promise.all(owned.map((org) => ensureOwnerMembership(org, userId)));
+  const staffFilter = { user: userId, status: 'active', role: { $in: ORG_STAFF_ROLES } };
+  const memberships = await OrgMembership.find(staffFilter)
     .select('organization role status joinedAt')
     .populate('organization')
     .sort({ createdAt: -1 })
     .skip(skip)
     .limit(limit)
     .lean();
-  const total = await OrgMembership.countDocuments({ user: userId, status: 'active' });
+  const total = await OrgMembership.countDocuments(staffFilter);
   return {
     items: memberships.filter((m) => m.organization).map((m) => ({ ...orgView(m.organization), myRole: m.role })),
     page, limit, total,
