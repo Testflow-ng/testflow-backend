@@ -2,8 +2,8 @@ import { AppError } from '../utils/AppError.js';
 import { Book } from '../models/Book.js';
 import { Note } from '../models/Note.js';
 import { generateShareToken } from '../utils/shareToken.js';
-import { noteStatus, publishedNoteFilter, requireLibraryAccess, usableFileKey } from './library.service.js';
-import { accessForBook, accessForNote } from '../config/libraryAccess.js';
+import { noteStatus, publishedNoteFilter, usableFileKey } from './library.service.js';
+import { isPaidItem } from '../config/libraryAccess.js';
 
 /**
  * Public share links for Library books and notes.
@@ -37,35 +37,26 @@ const ensureShareToken = async (doc) => {
   return doc.shareToken;
 };
 
-/** Paid content is never publishable through a public link: the token would be a free pass. */
+/** Materials marked paid are available in the signed-in library, not via public links. */
 const assertShareable = (doc, kind) => {
-  if ((doc?.visibility ?? 'all_students') === 'paid') {
-    throw new AppError(403, 'SHARE_NOT_ALLOWED', `Only free ${kind}s can be shared publicly.`);
+  if (isPaidItem(doc)) {
+    throw new AppError(403, 'SHARE_NOT_ALLOWED', `This ${kind} is only available in the signed-in Library.`);
   }
 };
 
-/**
- * Mint (or return) the public link for a book. The gate is the same one the reader uses: an
- * administrator, or anyone holding the library entitlement, may share; a student without a pass
- * may not — they cannot open the book themselves either. Paid books cannot be shared at all.
- */
-export const mintBookShare = async (user, bookId, origin) => {
+export const mintBookShare = async (bookId, origin) => {
   const book = await Book.findOne({ _id: bookId, published: true });
   if (!book) throw new AppError(404, 'BOOK_NOT_FOUND', 'That book is not on the shelf.');
-  // Free slides can be shared by any signed-in student; other books keep the pass gate.
-  if (accessForBook(book).read !== 'free') await requireLibraryAccess(user);
   assertShareable(book, 'book');
   const token = await ensureShareToken(book);
   return { token, shareUrl: `${origin}/s/book/${token}` };
 };
 
-/** Mint (or return) the public link for a note. Same gates as a book: entitlement, and not paid. */
-export const mintNoteShare = async (user, noteId, origin) => {
+export const mintNoteShare = async (noteId, origin) => {
   const note = await Note.findById(noteId);
   if (!note || noteStatus(note) !== 'published') {
     throw new AppError(404, 'NOTE_NOT_FOUND', 'That note does not exist.');
   }
-  if (accessForNote(note).read !== 'free') await requireLibraryAccess(user);
   assertShareable(note, 'note');
   const token = await ensureShareToken(note);
   return { token, shareUrl: `${origin}/s/note/${token}` };
@@ -74,7 +65,7 @@ export const mintNoteShare = async (user, noteId, origin) => {
 /** Everything the public book page and its card print. Null for an unknown or unpublished token. */
 export const findBookShare = async (token) => {
   const book = await Book.findOne({ shareToken: token, published: true, visibility: { $ne: 'paid' } }).lean();
-  if (!book) return null;
+  if (!book || isPaidItem(book)) return null;
   return {
     code: book.code,
     title: book.title,

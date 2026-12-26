@@ -10,9 +10,7 @@ import { singleBookFile, noteImages } from '../middleware/uploadImage.js';
 /**
  * The Library shelf, the reader, bookmarks, reading progress and the file download.
  *
- * Every route needs a session, so the check is applied at the router level. The Student Pass gate
- * is not here on purpose: it belongs to the two service functions that return content, and keeping
- * it there means the download cannot be reached without it however the route is wired.
+ * Every route needs a session. Published materials are available without a Student Pass.
  */
 const router = Router();
 
@@ -73,7 +71,7 @@ router.post(
 /* ------------------------------------------------------------- notes */
 
 /** GET /api/library/notes — paged notes, filterable by course (`subject`), level and semester.
- *  Published notes are free to view by default; paid notes keep the pass gate. */
+ *  Published notes are available to any signed-in student. */
 router.get('/notes', validate(listNotesSchema), library.listNotes);
 
 /** POST /api/library/notes — create a note; images are attached next, against the new id.

@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { AppError } from '../utils/AppError.js';
 import { config } from '../config/env.js';
-import { accessForBook, accessForNote, libraryAccess } from '../config/libraryAccess.js';
+import { libraryAccess, publicLibraryItemAccess } from '../config/libraryAccess.js';
 import { Book } from '../models/Book.js';
 import { Note } from '../models/Note.js';
 import { Question } from '../models/Question.js';
@@ -61,7 +61,7 @@ export const publishedQuestionFilter = Object.freeze({
   $or: [{ status: 'published' }, { status: { $exists: false } }, { status: null }],
 });
 
-export const publicBookView = (book, policy = libraryAccess()) => ({
+export const publicBookView = (book) => ({
   id: String(book._id),
   kind: book.bookType === 'slides' ? 'slides' : 'textbook',
   code: book.code,
@@ -80,11 +80,11 @@ export const publicBookView = (book, policy = libraryAccess()) => ({
   hasFile: Boolean(usableFileKey(book)),
   visibility: book.visibility ?? 'all_students',
   priceMinor: book.priceMinor ?? 0,
-  access: accessForBook(book, policy),
+  access: publicLibraryItemAccess(book),
   updatedAt: book.updatedAt,
 });
 
-export const publicNoteView = (note, policy = libraryAccess()) => ({
+export const publicNoteView = (note) => ({
   id: String(note._id),
   kind: 'notes',
   title: note.title,
@@ -95,7 +95,7 @@ export const publicNoteView = (note, policy = libraryAccess()) => ({
   imageCount: (note.images?.length ?? 0) + (note.imageKey ? 1 : 0),
   visibility: note.visibility ?? 'all_students',
   status: 'published',
-  access: accessForNote(note, policy),
+  access: publicLibraryItemAccess(note),
   createdAt: note.createdAt,
   updatedAt: note.updatedAt ?? note.createdAt,
 });
@@ -160,9 +160,9 @@ export const getPublicCourse = async (slugInput) => {
     throw new AppError(404, 'COURSE_NOT_FOUND', 'That course is not on TestFlow yet.');
   }
 
-  const slides = books.filter((b) => b.bookType === 'slides').map((b) => publicBookView(b, policy));
-  const textbooks = books.filter((b) => b.bookType !== 'slides').map((b) => publicBookView(b, policy));
-  const noteViews = notes.map((n) => publicNoteView(n, policy));
+  const slides = books.filter((b) => b.bookType === 'slides').map(publicBookView);
+  const textbooks = books.filter((b) => b.bookType !== 'slides').map(publicBookView);
+  const noteViews = notes.map(publicNoteView);
 
   let relatedCourses = [];
   if (activeSubject && (activeSubject.level || activeSubject.department)) {

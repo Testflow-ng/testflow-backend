@@ -7,22 +7,36 @@ OG image and sitemap. Canonical host comes from `PUBLIC_SITE_URL`
 
 ## Library access policy
 
-Configured in `src/config/libraryAccess.js`, flags in `.env.example`:
+Sign in to `/api/library` to read or download any published slide deck,
+textbook or note, including items marked as paid. You do not need a
+Student Pass. Downloads still use short-lived signed URLs, and only
+administrators can create, edit, upload or delete books.
+
+The public course shelf exposes metadata, not files. You can open published
+paid items in the signed-in Library, but you cannot create a public share
+link for them. To share an eligible published book or note, sign in and use
+its `/api/library/.../share` endpoint. Anyone with a valid `/s/book/:token`
+or `/s/note/:token` link can open it without signing in or buying a pass.
+That includes downloading an available shared PDF at
+`/s/book/:token/file?download=1`. Paid and unpublished items cannot be opened
+through these public links.
+
+### Configuration
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `LIBRARY_SLIDES_FREE_READ` | `true` | Published free slides read inline with an account. |
-| `LIBRARY_NOTES_FREE_VIEW` | `true` | Published `all_students` notes free to view with an account. |
-| `LIBRARY_STUDENT_NOTE_UPLOADS` | `true` | Students upload notes as moderated drafts. |
-| `LIBRARY_DOWNLOAD_REQUIRES_PASS` | `true` | Downloads keep the Student Pass gate (`false` = any account). |
-| `LIBRARY_PUBLIC_COURSE_PAGES` | `true` | Public course endpoints below. |
+| `LIBRARY_STUDENT_NOTE_UPLOADS` | `true` | Students can submit notes as moderated drafts. |
+| `LIBRARY_PUBLIC_COURSE_PAGES` | `true` | Enables the public course endpoints below. |
 
-Textbooks keep the pass gate. `visibility: 'paid'` items stay locked and
-unshareable. No pricing changed. Book create/update/delete/upload remain
-admin-only in router and service.
+Remove `LIBRARY_SLIDES_FREE_READ`, `LIBRARY_NOTES_FREE_VIEW`, and
+`LIBRARY_DOWNLOAD_REQUIRES_PASS` from your environment. The backend no longer
+reads these variables. The legacy `library` billing entitlement remains in
+billing responses for compatibility; the Library does not use it.
 
-Notes moderation: `Note.status` is `draft | published | rejected`
-(existing notes count as published). Student `POST /api/library/notes`
+### Note moderation
+
+`Note.status` is `draft | published | rejected`. Legacy notes without a
+status count as published. Student `POST /api/library/notes`
 forces `draft` + `all_students`; owners attach images/delete only while
 unpublished; `GET /api/library/notes?mine=true` shows own submissions;
 admins use `GET /api/library/notes?status=draft` and
@@ -32,7 +46,7 @@ unpublishing clears any share token.
 
 ## Endpoints
 
-All public endpoints are rate limited and send
+The public course endpoints are rate limited and send
 `Cache-Control: public, max-age=60, s-maxage=300, stale-while-revalidate=600`
 (OG image: `max-age=3600, s-maxage=86400`). No response contains `fileKey`,
 `shareToken`, uploader identity, draft items or file URLs. Paid items are
@@ -56,30 +70,37 @@ counts (demand capture). Published books render even without a subject row.
     "title": "Elementary Mathematics I", "description": "",
     "level": "100", "department": null, "isGeneral": false, "hasSubject": true
   },
-  "counts": { "slides": 2, "textbooks": 1, "notes": 3, "materials": 6, "questions": 120, "topics": 8 },
+  "counts": { "slides": 1, "textbooks": 1, "notes": 1, "materials": 3, "questions": 20, "topics": 1 },
   "materials": {
-    "slides": [ { "id": "...", "kind": "slides", "code": "MTH101", "title": "...",
+    "slides": [ { "id": "676d90555000000000000001", "kind": "slides", "code": "MTH101", "title": "Introduction to Limits",
       "subtitle": "", "description": "", "color": "ink", "level": 100,
       "semester": "first", "pages": 40, "sizeKb": 1024, "edition": "",
-      "author": "...", "year": 2024, "topics": ["Limits"], "hasFile": true,
+      "author": "Ada Lovelace", "year": 2024, "topics": ["Limits"], "hasFile": true,
       "visibility": "all_students", "priceMinor": 0,
-      "access": { "tier": "free", "read": "free", "download": "pass",
+      "access": { "tier": "free", "read": "free", "download": "account",
                   "requiresAccountForRead": true, "locked": false },
-      "updatedAt": "..." } ],
-    "textbooks": [ "same shape, kind: textbook, access.tier: pass|paid" ],
-    "notes": [ { "id": "...", "kind": "notes", "title": "...", "description": "",
+      "updatedAt": "2026-12-26T10:00:00.000Z" } ],
+    "textbooks": [ { "id": "676d90555000000000000002", "kind": "textbook", "code": "MTH101", "title": "Elementary Mathematics I",
+      "subtitle": "", "description": "", "color": "ink", "level": 100,
+      "semester": "first", "pages": 90, "sizeKb": 2048, "edition": "",
+      "author": "Ada Lovelace", "year": 2024, "topics": ["Limits"], "hasFile": true,
+      "visibility": "paid", "priceMinor": 50000,
+      "access": { "tier": "paid", "read": "paid", "download": "paid",
+                  "requiresAccountForRead": true, "locked": true },
+      "updatedAt": "2026-12-26T10:00:00.000Z" } ],
+    "notes": [ { "id": "676d90555000000000000003", "kind": "notes", "title": "Limits Revision Notes", "description": "",
       "subjectCode": "MTH101", "level": 100, "semester": "first",
       "imageCount": 4, "visibility": "all_students", "status": "published",
-      "access": { "tier": "free", "read": "free", "download": "pass",
+      "access": { "tier": "free", "read": "free", "download": "account",
                   "requiresAccountForRead": true, "locked": false },
-      "createdAt": "...", "updatedAt": "..." } ]
+      "createdAt": "2026-12-26T10:00:00.000Z", "updatedAt": "2026-12-26T10:00:00.000Z" } ]
   },
   "topics": [ { "name": "Limits", "questionCount": 20 } ],
   "relatedCourses": [ { "code": "MTH102", "displayCode": "MTH 102",
-    "slug": "mth-102", "title": "...", "level": "100", "department": null,
+    "slug": "mth-102", "title": "Elementary Mathematics II", "level": "100", "department": null,
     "canonicalPath": "/library/mth-102" } ],
-  "sampleQuestion": { "id": "...", "path": "/question/..." },
-  "access": { "slidesFreeRead": true, "notesFreeView": true, "downloadRequiresPass": true },
+  "sampleQuestion": { "id": "676d90555000000000000004", "path": "/question/676d90555000000000000004" },
+  "access": { "slidesFreeRead": true, "notesFreeView": true, "downloadRequiresPass": false },
   "requestMaterial": { "method": "POST",
     "endpoint": "/api/public/library/courses/mth-101/request-material" }
 }
@@ -90,9 +111,13 @@ is an id only, the answer stays behind the existing public-question flow.
 Material lists are capped at 100 per kind; counts reflect the returned
 published set for books/notes and the full published question count.
 
-Access vocabulary: `free` (read with an account), `pass` (Student Pass),
-`paid` (paid visibility, locked), `account` (download without a pass, only
-when `LIBRARY_DOWNLOAD_REQUIRES_PASS=false`).
+The top-level `access` booleans remain for compatibility and always have the
+values shown above. For an item that the public shelf does not mark as paid,
+`tier: "free"`, `read: "free"`, and `download: "account"` mean a signed-in
+reader can read it and download any attached file without a pass. The `paid`
+values and `locked: true` mean the public shelf exposes only metadata; they
+do not block access in the signed-in Library. An item is marked as paid if it
+has `visibility: "paid"` or a positive `priceMinor`.
 
 ### `POST /api/public/library/courses/:slug/request-material`
 

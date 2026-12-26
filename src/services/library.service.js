@@ -7,11 +7,10 @@ import crypto from 'node:crypto';
 import { BookReadingProgress } from '../models/BookReadingProgress.js';
 import { Subject } from '../models/Subject.js';
 import { User } from '../models/User.js';
-import { hasEntitlement } from './studentPlan.service.js';
 import { presignGet, putObject, deleteObject, getObjectBuffer } from '../utils/r2.js';
 import { prepareOrgImage } from './orgMedia.service.js';
 import { logger } from '../utils/logger.js';
-import { accessForBook, accessForNote, libraryAccess } from '../config/libraryAccess.js';
+import { accountLibraryAccess, libraryAccess } from '../config/libraryAccess.js';
 
 /**
  * The Library: a paged shelf, per-student bookmarks and reading progress, a reader that serves one
@@ -19,15 +18,10 @@ import { accessForBook, accessForNote, libraryAccess } from '../config/libraryAc
  *
  * Two rules shape this file:
  *
- *  1. Access policy lives in `config/libraryAccess.js`: slides and published notes are
- *     free to read inline by default, downloads keep the Student Pass gate, textbooks and
- *     paid items keep their existing gates. The gate sits on the functions that hand out
- *     content, not on the router, so every caller passes through it. Browsing, bookmarks
- *     and progress stay free, and an administrator is exempt because they manage the shelf.
- *     Book writes are admin-only; student notes land as moderated drafts.
- *  2. A file URL is only ever produced by the gated download path. No shelf or detail response
- *     carries `fileKey` or a URL, so a link cannot be harvested from a list response and reused
- *     after a pass ends.
+ *  1. Signed-in students can read and download published materials. Book writes are
+ *     admin-only; student notes land as moderated drafts.
+ *  2. Book download URLs are short-lived. No shelf or book detail response carries a
+ *     storage key or file URL.
  */
 
 const ADMIN_ROLES = Object.freeze(['admin', 'super_admin']);
@@ -65,35 +59,7 @@ const fileNameFor = (book) => safeFileName(`${book.code} - ${book.title}`, 'pdf'
 /** Suggested filename for a book's PDF, reused by the public share download. */
 export const bookFileName = (book) => fileNameFor(book);
 
-/**
- * Reading and downloading need the `library` entitlement. Administrators manage the shelf, so
- * they are exempt; everyone else without a live pass is refused with the project's usual
- * `{ error: { code, message } }` body.
- *
- * Accepts either the authenticated user or a bare user id. The shelf write routes (create,
- * update, delete, upload) pass `req.user._id`, so the role has to be read back before the
- * admin exemption can be applied — checking `user?.role` on an id never matches and locked
- * admins out of their own library.
- */
-export const requireLibraryAccess = async (userOrId) => {
-  const userId = userOrId?._id ?? userOrId;
-  let role = userOrId?.role;
-  if (!role && userId) {
-    const user = await User.findById(userId).select('role').lean();
-    role = user?.role;
-  }
-  if (ADMIN_ROLES.includes(role)) return;
-  if (!(await hasEntitlement(userId, 'library'))) {
-    throw new AppError(402, 'PLAN_REQUIRED', 'Reading and downloading Library books needs a Student Pass.');
-  }
-};
-
-/** A book that is not on the shelf does not exist: unpublished and unknown read the same. */
-/**
- * Shelf writes are administrator work. A Student Pass buys reading, never publishing:
- * entitlement holders must not create, replace or delete books/notes for everyone.
- * Enforced in the service as well as the router so direct callers cannot bypass it.
- */
+/** Shelf administration is restricted in the service as well as the router. */
 const resolveRole = async (userOrId) => {
   if (userOrId?.role) return userOrId.role;
   const userId = userOrId?._id ?? userOrId;
@@ -149,7 +115,7 @@ const toBookView = (book, bookmarked = false) => ({
   bookType: book.bookType ?? 'textbook',
   published: Boolean(book.published),
   priceMinor: book.priceMinor ?? 0,
-  access: accessForBook(book),
+  access: accountLibraryAccess,
   updatedAt: book.updatedAt,
 });
 
@@ -250,10 +216,8 @@ export const listReading = async (userId) => {
  * One page of content. Out-of-range pages are clamped rather than refused, and a page with no
  * content answers with no blocks so the reader can say "not published yet".
  */
-export const getBookPages = async (user, bookId, page = 1) => {
+export const getBookPages = async (bookId, page = 1) => {
   const book = await requireBook(bookId);
-  // Free slides read inline with an account; everything else keeps the pass gate.
-  if (accessForBook(book).read !== 'free') await requireLibraryAccess(user);
 
   const requested = Math.trunc(Number(page) || 1);
   const current = Math.min(Math.max(1, requested), book.pages);
@@ -321,9 +285,6 @@ const REUSE_MAX = 500;
  */
 export const getBookDownload = async (user, bookId) => {
   const book = await requireBook(bookId);
-  if (libraryAccess().downloadRequiresPass || accessForBook(book).tier === 'paid') {
-    await requireLibraryAccess(user);
-  }
 
   const fileKey = usableFileKey(book);
   if (!fileKey) {
@@ -347,12 +308,10 @@ export const getBookDownload = async (user, bookId) => {
 
 /**
  * GET /api/library/books/:id/file
- * The PDF bytes, inline, for the reader. Same pass gate as the pages endpoint — the reader needs
- * the file to render a single page anyway — and it never hands out the storage key.
+ * The published PDF bytes, inline, without handing out the storage key.
  */
-export const getBookFile = async (user, bookId) => {
+export const getBookFile = async (bookId) => {
   const book = await requireBook(bookId);
-  if (accessForBook(book).read !== 'free') await requireLibraryAccess(user);
 
   const fileKey = usableFileKey(book);
   if (!fileKey) {
@@ -553,7 +512,7 @@ export const toNoteView = (note) => ({
   imageCount: (note.images?.length ?? 0) + (note.imageKey ? 1 : 0),
   visibility: note.visibility ?? 'all_students',
   status: noteStatus(note),
-  access: accessForNote(note),
+  access: accountLibraryAccess,
   createdAt: note.createdAt,
   updatedAt: note.updatedAt ?? note.createdAt,
 });
@@ -563,8 +522,7 @@ const noteOwnerId = (note) => String(note?.uploadedBy?._id ?? note?.uploadedBy ?
 /**
  * GET /api/library/notes
  *
- * Published `all_students` notes are free to view by default. Students only
- * ever list published notes, plus their own submissions with `mine=true`
+ * Students only list published notes, plus their own submissions with `mine=true`
  * (any status, so they can see a draft is awaiting review). Admins may
  * filter by `status` for the moderation queue; no filter means every status.
  */
@@ -581,10 +539,7 @@ export const listNotes = async (userOrId, { q = '', page = 1, limit = DEFAULT_LI
     if (visibility) where.visibility = visibility;
   } else {
     Object.assign(where, publishedNoteFilter);
-    where.visibility = visibility ?? 'all_students';
-    if (where.visibility === 'paid' || !libraryAccess().notesFreeView) {
-      await requireLibraryAccess(userOrId);
-    }
+    if (visibility) where.visibility = visibility;
   }
   if (subject) {
     const code = String(subject).toUpperCase().trim();
@@ -692,9 +647,8 @@ export const uploadNoteImages = async (userOrId, noteId, files) => {
 };
 
 /**
- * Get a note by ID with short-lived image URLs. Published free notes need
- * only an account; paid notes keep the pass gate. A draft/rejected note
- * exists only for its owner and admins (404 for everyone else).
+ * Get a note by ID with short-lived image URLs. A draft/rejected note exists
+ * only for its owner and admins (404 for everyone else).
  */
 export const getNote = async (userOrId, noteId) => {
   const userId = userOrId?._id ?? userOrId;
@@ -704,9 +658,6 @@ export const getNote = async (userOrId, noteId) => {
   const owner = noteOwnerId(note) === String(userId);
   if (noteStatus(note) !== 'published' && !admin && !owner) {
     throw new AppError(404, 'NOTE_NOT_FOUND', 'That note does not exist.');
-  }
-  if (!admin && !owner && accessForNote(note).read !== 'free') {
-    await requireLibraryAccess(userOrId);
   }
   const imageUrls = (note.images ?? []).map(
     (key) => presignGet(key, { expiresSec: 60 * 60 }).url,
@@ -755,7 +706,7 @@ export const deleteNote = async (userOrId, noteId) => {
   return { id: String(note._id), deleted: true };
 };
 
-/** Download the first image of a note. Viewing may be free; download keeps its gate. */
+/** Download the first image of a note, with the same moderation rules as viewing. */
 export const downloadNote = async (userOrId, noteId) => {
   const userId = userOrId?._id ?? userOrId;
   const note = await Note.findById(noteId);
@@ -764,9 +715,6 @@ export const downloadNote = async (userOrId, noteId) => {
   const owner = noteOwnerId(note) === String(userId);
   if (noteStatus(note) !== 'published' && !admin && !owner) {
     throw new AppError(404, 'NOTE_NOT_FOUND', 'That note does not exist.');
-  }
-  if (!admin && !owner && (libraryAccess().downloadRequiresPass || accessForNote(note).tier === 'paid')) {
-    await requireLibraryAccess(userOrId);
   }
   const key = note.images?.[0] ?? note.imageKey;
   if (!key) throw new AppError(404, 'NOTE_NO_IMAGE', 'This note has no image attached.');

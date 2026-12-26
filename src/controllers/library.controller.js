@@ -4,11 +4,7 @@ import { mintBookShare, mintNoteShare } from '../services/libraryShare.service.j
 import { requestOrigin } from '../utils/requestOrigin.js';
 import { contentDisposition } from '../utils/contentDisposition.js';
 
-/**
- * The Library. Every route is a student's own, and the shelf is the same for everyone, so the
- * router-level session check is the whole authorization story except for the pass gate, which the
- * service applies to reading and downloading.
- */
+/** Library routes require a session; writes and unpublished notes have separate role checks. */
 
 export const listBooks = asyncHandler(async (req, res) => {
   res.json(await library.listBooks(req.user, req.query));
@@ -23,7 +19,7 @@ export const listReading = asyncHandler(async (req, res) => {
 });
 
 export const getBookPages = asyncHandler(async (req, res) => {
-  res.json(await library.getBookPages(req.user, req.params.id, req.query.page));
+  res.json(await library.getBookPages(req.params.id, req.query.page));
 });
 
 export const toggleBookmark = asyncHandler(async (req, res) => {
@@ -40,7 +36,7 @@ export const downloadBook = asyncHandler(async (req, res) => {
 
 /** GET /api/library/books/:id/file — the PDF bytes, inline, for the reader. */
 export const getBookFile = asyncHandler(async (req, res) => {
-  const { buffer, fileName } = await library.getBookFile(req.user, req.params.id);
+  const { buffer, fileName } = await library.getBookFile(req.params.id);
   res
     .set({
       'Content-Type': 'application/pdf',
@@ -53,12 +49,12 @@ export const getBookFile = asyncHandler(async (req, res) => {
 
 /** GET /api/library/books/:id/share — mint (or return) the public link for this book. */
 export const getBookShare = asyncHandler(async (req, res) => {
-  res.json(await mintBookShare(req.user, req.params.id, requestOrigin(req)));
+  res.json(await mintBookShare(req.params.id, requestOrigin(req)));
 });
 
 /** GET /api/library/notes/:id/share — mint (or return) the public link for this note. */
 export const getNoteShare = asyncHandler(async (req, res) => {
-  res.json(await mintNoteShare(req.user, req.params.id, requestOrigin(req)));
+  res.json(await mintNoteShare(req.params.id, requestOrigin(req)));
 });
 
 

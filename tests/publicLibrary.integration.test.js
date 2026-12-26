@@ -154,7 +154,9 @@ describe('Public course pages and note moderation (integration)', { skip }, () =
     assert.equal(paid.access.locked, true);
     const free = res.json.materials.slides.find((b) => b.title === 'Week 3 slides');
     assert.equal(free.access.read, 'free');
-    assert.equal(free.access.download, 'pass');
+    assert.equal(free.access.download, 'account');
+    assert.equal(res.json.materials.textbooks[0].access.read, 'free');
+    assert.equal(res.json.access.downloadRequiresPass, false);
     assert.ok(!res.text.includes('secret'), 'no keys or share tokens');
     assert.ok(!res.text.includes('Draft slides') && !res.text.includes('Draft note'), 'no drafts');
     assert.ok(!res.text.includes('fileKey') && !res.text.includes('shareToken'));
@@ -226,11 +228,14 @@ describe('Public course pages and note moderation (integration)', { skip }, () =
     }
   });
 
-  it('lets a free student read slides and notes, not textbooks or downloads', async () => {
+  it('lets students without a pass read and download published books and read published notes', async () => {
     const student = await account();
-    assert.equal((await student.c.call('GET', `/library/books/${m.slides._id}/pages?page=1`)).status, 200);
-    assert.equal((await student.c.call('GET', `/library/books/${m.textbook._id}/pages?page=1`)).status, 402);
-    assert.equal((await student.c.call('GET', `/library/books/${m.slides._id}/download`)).status, 402);
+    for (const book of [m.slides, m.textbook, m.paid]) {
+      assert.equal((await student.c.call('GET', `/library/books/${book._id}/pages?page=1`)).status, 200);
+    }
+    const file = await student.c.call('GET', `/library/books/${m.paid._id}/download`);
+    assert.equal(file.status, 200, file.text);
+    assert.ok(file.json.url);
     const notes = await student.c.call('GET', '/library/notes?subject=MTH101');
     assert.equal(notes.status, 200, notes.text);
     assert.deepEqual(notes.json.notes.map((x) => x.title), ['Published note']);

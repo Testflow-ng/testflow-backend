@@ -9,7 +9,7 @@ const {
   publicNoteView,
   buildSitemapXml,
 } = await import('../src/services/publicLibrary.service.js');
-const { resolveLibraryAccess, accessForBook, accessForNote } = await import('../src/config/libraryAccess.js');
+const { resolveLibraryAccess, accountLibraryAccess, publicLibraryItemAccess } = await import('../src/config/libraryAccess.js');
 const { coursePageHtml, courseDescription } = await import('../src/utils/coursePageHtml.js');
 const { requestMaterialSchema } = await import('../src/validators/publicLibrary.schema.js');
 
@@ -35,35 +35,32 @@ describe('course slug normalisation', () => {
 });
 
 describe('library access policy', () => {
-  it('defaults to free slides/notes, pass download, moderated uploads', () => {
-    assert.deepEqual(resolveLibraryAccess({}), {
+  it('ignores legacy settings that could restore the pass gate', () => {
+    assert.deepEqual(resolveLibraryAccess({
+      LIBRARY_SLIDES_FREE_READ: 'false',
+      LIBRARY_NOTES_FREE_VIEW: 'false',
+      LIBRARY_DOWNLOAD_REQUIRES_PASS: 'true',
+      LIBRARY_STUDENT_NOTE_UPLOADS: 'false',
+    }), {
       slidesFreeRead: true,
       notesFreeView: true,
-      studentNoteUploads: true,
-      downloadRequiresPass: true,
+      studentNoteUploads: false,
+      downloadRequiresPass: false,
       publicCoursePages: true,
     });
-    assert.equal(resolveLibraryAccess({ LIBRARY_SLIDES_FREE_READ: 'false' }).slidesFreeRead, false);
   });
 
-  it('labels slides free, textbooks pass and paid items locked', () => {
-    const policy = resolveLibraryAccess({});
-    assert.equal(accessForBook({ bookType: 'slides', visibility: 'all_students' }, policy).read, 'free');
-    assert.equal(accessForBook({ bookType: 'slides', visibility: 'all_students' }, policy).download, 'pass');
-    assert.equal(accessForBook({ bookType: 'textbook', visibility: 'all_students' }, policy).tier, 'pass');
-    const paid = accessForBook({ bookType: 'slides', visibility: 'paid', priceMinor: 50000 }, policy);
-    assert.equal(paid.tier, 'paid');
-    assert.equal(paid.locked, true);
-    // A price alone also locks the public view, whatever visibility says.
-    assert.equal(accessForBook({ bookType: 'slides', visibility: 'all_students', priceMinor: 100 }, policy).tier, 'paid');
-  });
-
-  it('labels published notes free and draft/paid notes locked', () => {
-    const policy = resolveLibraryAccess({});
-    assert.equal(accessForNote({ status: 'published', visibility: 'all_students' }, policy).read, 'free');
-    assert.equal(accessForNote({ visibility: 'all_students' }, policy).read, 'free', 'legacy note without status');
-    assert.equal(accessForNote({ status: 'draft', visibility: 'all_students' }, policy).locked, true);
-    assert.equal(accessForNote({ status: 'published', visibility: 'paid' }, policy).tier, 'paid');
+  it('labels public materials without offering a Student Pass', () => {
+    assert.deepEqual(accountLibraryAccess, {
+      tier: 'free', read: 'free', download: 'account', requiresAccountForRead: true, locked: false,
+    });
+    for (const item of [{ bookType: 'slides' }, { bookType: 'textbook' }, { status: 'published' }]) {
+      assert.deepEqual(publicLibraryItemAccess(item), accountLibraryAccess);
+    }
+    for (const item of [{ visibility: 'paid' }, { visibility: 'all_students', priceMinor: 100 }]) {
+      assert.equal(publicLibraryItemAccess(item).tier, 'paid');
+      assert.equal(publicLibraryItemAccess(item).locked, true);
+    }
   });
 });
 

@@ -90,10 +90,7 @@ const schema = z.object({
   // --- Library access + public course pages (see src/config/libraryAccess.js) ---
   // Canonical public site origin for course-page/sitemap/OG URLs. Falls back to CLIENT_URL.
   PUBLIC_SITE_URL: z.preprocess((v) => (v === '' ? undefined : (typeof v === 'string' ? v.replace(/\/+$/, '') : v)), z.string().url().optional()),
-  LIBRARY_SLIDES_FREE_READ: z.enum(['true', 'false']).default('true'),
-  LIBRARY_NOTES_FREE_VIEW: z.enum(['true', 'false']).default('true'),
   LIBRARY_STUDENT_NOTE_UPLOADS: z.enum(['true', 'false']).default('true'),
-  LIBRARY_DOWNLOAD_REQUIRES_PASS: z.enum(['true', 'false']).default('true'),
   LIBRARY_PUBLIC_COURSE_PAGES: z.enum(['true', 'false']).default('true'),
 });
 

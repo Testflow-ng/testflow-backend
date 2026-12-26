@@ -1,16 +1,12 @@
 /**
- * The Library: the shelf, bookmarks, reading progress, the reader and the signed download, plus
- * the Student Pass gate on reading and downloading.
+ * The Library: the shelf, bookmarks, reading progress, the reader and the signed download.
  * Run only when MONGODB_URI_TEST points at a DISPOSABLE database (it is dropped at the end):
  *   MONGODB_URI_TEST=mongodb://127.0.0.1:27017/testflow_library_test node --test tests/library.integration.test.js
  *
  * The rules this file protects:
- *  - Browsing, bookmarks and progress are free; reading and downloading need the `library`
- *    entitlement, computed against the clock, and a lapsed pass needs no job to stop working.
- *  - No list or detail response ever carries a file URL or a storage key.
- *  - A refund revokes the key it granted; a later pass stacked on top keeps its own.
- *  - Passes sold before the entitlement existed are backfilled, not locked out.
- *  - An administrator manages the shelf and is exempt from the gate.
+ *  - Signed-in students can read and download published materials without a pass.
+ *  - Shelf lists and book details never expose a storage key or download URL.
+ *  - Administrators manage the shelf, and legacy billing grants and refunds still work.
  */
 process.env.NODE_ENV = 'test';
 process.env.ADS_JOBS_ENABLED = 'false';
@@ -32,7 +28,7 @@ const skip = URI ? false : 'MONGODB_URI_TEST not set';
 
 const WEBHOOK_SECRET = 'test-webhook-secret-0123456789';
 
-describe('Library shelf, reader, download and the Student Pass gate (integration)', { skip }, () => {
+describe('Library shelf, pass-free reader and downloads (integration)', { skip }, () => {
   let m; let server; let base; let setProviderForTests; let planService; let backfill;
   const pw = 'Passw0rdTest';
   const uniq = () => crypto.randomBytes(4).toString('hex');
@@ -334,28 +330,15 @@ describe('Library shelf, reader, download and the Student Pass gate (integration
     assert.equal(unknown.status, 404);
   });
 
-  // --- The gate ---
-
-  it('refuses reading and downloading to a free student and allows the rest', async () => {
-    const student = await account();
-
-    const read = await pages(student, books.one._id, '?page=1');
-    assert.equal(read.status, 402, JSON.stringify(read.json));
-    assert.equal(read.json.error.code, 'PLAN_REQUIRED');
-
-    const file = await download(student, books.one._id);
-    assert.equal(file.status, 402);
-    assert.equal(file.json.error.code, 'PLAN_REQUIRED');
-
-    // Browsing, bookmarks and progress are free.
-    assert.equal((await student.c.call('GET', '/library/books')).status, 200);
-    assert.equal((await student.c.call('GET', `/library/books/${books.one._id}`)).status, 200);
-    assert.equal((await student.c.call('POST', `/library/books/${books.one._id}/bookmark`)).status, 200);
-    assert.equal((await student.c.call('PUT', `/library/books/${books.one._id}/progress`, { body: { page: 2 } })).status, 200);
+  it('requires a session for in-app reading and downloading', async () => {
+    const guest = client();
+    for (const endpoint of ['pages', 'file', 'download', 'share']) {
+      assert.equal((await guest.call('GET', `/library/books/${books.one._id}/${endpoint}`)).status, 401);
+    }
   });
 
-  it('serves one page at a time and a short-lived download URL to a pass holder', async () => {
-    const student = await withPass();
+  it('serves one page at a time and a short-lived download URL without a pass', async () => {
+    const student = await account();
 
     const read = await pages(student, books.one._id, '?page=3');
     assert.equal(read.status, 200, JSON.stringify(read.json));
@@ -392,7 +375,7 @@ describe('Library shelf, reader, download and the Student Pass gate (integration
     assert.equal(missing.status, 404);
   });
 
-  it('stops working when the pass lapses, with no job having to run', async () => {
+  it('keeps reading and downloading available when the pass expires', async () => {
     const student = await account();
     await m.StudentEntitlement.create({
       user: student.userId, key: 'library', source: 'admin', active: true,
@@ -402,8 +385,8 @@ describe('Library shelf, reader, download and the Student Pass gate (integration
     const entitlement = await student.c.call('GET', '/billing/entitlement');
     assert.equal(entitlement.json.entitlement.status, 'expired');
     assert.equal(entitlement.json.entitlement.library, false);
-    assert.equal((await pages(student, books.one._id)).status, 402);
-    assert.equal((await download(student, books.one._id)).status, 402);
+    assert.equal((await pages(student, books.one._id)).status, 200);
+    assert.equal((await download(student, books.one._id)).status, 200);
   });
 
   it('reports the library entitlement on the entitlement and product reads', async () => {
@@ -423,7 +406,8 @@ describe('Library shelf, reader, download and the Student Pass gate (integration
   it('revokes the library entitlement on revocation, and again after a purchase is refunded', async () => {
     const revoked = await withPass();
     await planService.revokeEntitlement({ userId: revoked.userId, key: 'library', reason: 'test' });
-    assert.equal((await pages(revoked, books.one._id)).status, 402);
+    assert.equal((await revoked.c.call('GET', '/billing/entitlement')).json.entitlement.library, false);
+    assert.equal((await pages(revoked, books.one._id)).status, 200);
 
     // A real purchase grants every key in the catalogue, and a refund takes them back.
     const buyer = await account();
@@ -437,11 +421,12 @@ describe('Library shelf, reader, download and the Student Pass gate (integration
     const admin = await account('admin');
     const refund = await admin.c.call('POST', '/billing/ad-free/refund', { body: { reference: purchase.reference } });
     assert.equal(refund.status, 200, JSON.stringify(refund.json));
-    assert.equal((await pages(buyer, books.one._id)).status, 402, 'the refund took the library key with it');
-    assert.equal((await download(buyer, books.one._id)).status, 402);
+    assert.equal((await buyer.c.call('GET', '/billing/entitlement')).json.entitlement.library, false);
+    assert.equal((await pages(buyer, books.one._id)).status, 200);
+    assert.equal((await download(buyer, books.one._id)).status, 200);
   });
 
-  it('keeps access after a refund when a later pass stacked on top', async () => {
+  it('keeps the legacy billing entitlement when a later pass stacked on top', async () => {
     const student = await account();
     const first = await checkout(student, 'pass_30d');
     await payAndWebhook(first);
@@ -453,11 +438,13 @@ describe('Library shelf, reader, download and the Student Pass gate (integration
     const admin = await account('admin');
     const refund = await admin.c.call('POST', '/billing/ad-free/refund', { body: { reference: first.reference } });
     assert.equal(refund.status, 200, JSON.stringify(refund.json));
-    assert.equal((await pages(student, books.one._id)).status, 200, 'the stacked pass keeps its own entitlement');
+    assert.equal((await student.c.call('GET', '/billing/entitlement')).json.entitlement.library, true);
+    assert.equal((await pages(student, books.one._id)).status, 200);
 
     const alsoRefunded = await admin.c.call('POST', '/billing/ad-free/refund', { body: { reference: second.reference } });
     assert.equal(alsoRefunded.status, 200, JSON.stringify(alsoRefunded.json));
-    assert.equal((await pages(student, books.one._id)).status, 402);
+    assert.equal((await student.c.call('GET', '/billing/entitlement')).json.entitlement.library, false);
+    assert.equal((await pages(student, books.one._id)).status, 200);
   });
 
   it('backfills passes sold before the library entitlement existed, idempotently', async () => {
@@ -466,7 +453,7 @@ describe('Library shelf, reader, download and the Student Pass gate (integration
       user: student.userId, key: 'ad_free', source: 'purchase', planKey: 'pass_30d',
       startsAt: new Date(Date.now() - 86400000), expiresAt: new Date(Date.now() + 29 * 86400000),
     });
-    assert.equal((await pages(student, books.one._id)).status, 402, 'locked out until the backfill runs');
+    assert.equal((await pages(student, books.one._id)).status, 200, 'the legacy billing backfill does not affect access');
 
     const dry = await backfill({ dryRun: true });
     assert.ok(dry.created >= 1);
@@ -485,7 +472,7 @@ describe('Library shelf, reader, download and the Student Pass gate (integration
     assert.ok(row.expiresAt, 'the backfilled row keeps the pass expiry');
   });
 
-  it('lets an administrator read and download without a pass, but not grant one to themselves', async () => {
+  it('keeps legacy billing grants restricted to administrators', async () => {
     const admin = await account('admin');
     assert.equal((await pages(admin, books.one._id)).status, 200);
     assert.equal((await download(admin, books.one._id)).status, 200);
@@ -497,7 +484,7 @@ describe('Library shelf, reader, download and the Student Pass gate (integration
     const student = await account();
     const refused = await student.c.call('POST', `/billing/ad-free/entitlements/${student.userId}/grant`, { body: { key: 'library' } });
     assert.equal(refused.status, 403, 'the only student write is a checkout');
-    assert.equal((await pages(student, books.one._id)).status, 402);
+    assert.equal((await pages(student, books.one._id)).status, 200);
   });
 
   it('lets an administrator publish, edit and remove a book without a pass', async () => {
@@ -581,16 +568,17 @@ describe('Library shelf, reader, download and the Student Pass gate (integration
     const uploaded = await m.Book.findById(bookId).lean();
     assert.equal(uploaded.pages, 3, 'the real page count is stored on the book');
 
-    // Minting the share link.
-    const minted = await admin.c.call('GET', `/library/books/${bookId}/share`);
+    const student = await account();
+    const minted = await student.c.call('GET', `/library/books/${bookId}/share`);
     assert.equal(minted.status, 200, JSON.stringify(minted.json));
     const { shareUrl } = minted.json;
     assert.match(shareUrl, /\/s\/book\//);
 
-    // A student without a pass cannot mint one (they cannot read the book either).
-    const student = await account('student');
-    const refused = await student.c.call('GET', `/library/books/${bookId}/share`);
-    assert.equal(refused.status, 402);
+    const studentCookie = Object.entries(student.c.jar).map(([key, value]) => `${key}=${value}`).join('; ');
+    const inline = await fetch(`${base}/api/library/books/${bookId}/file`, { headers: { Cookie: studentCookie } });
+    assert.equal(inline.status, 200);
+    assert.equal(inline.headers.get('cache-control'), 'private, no-store');
+    assert.ok(Buffer.from(await inline.arrayBuffer()).equals(pdf));
 
     // The public page renders with the OG tags a crawler reads, no session at all.
     const page = await fetch(shareUrl);
@@ -607,21 +595,12 @@ describe('Library shelf, reader, download and the Student Pass gate (integration
     assert.equal(fileRes.headers.get('content-type'), 'application/pdf');
     assert.ok(Buffer.from(await fileRes.arrayBuffer()).equals(pdf), 'the shared file is the uploaded PDF');
 
-    // A download through the public link requires a pass: anonymous gets the pass-sell page.
+    // The valid public link also lets guests download the PDF.
+    assert.doesNotMatch(html, /Student Pass/);
     const anonDl = await fetch(`${shareUrl}/file?download=1`);
-    assert.equal(anonDl.status, 402);
-    assert.match(anonDl.headers.get('content-type') ?? '', /text\/html/);
-    assert.match(await anonDl.text(), /Student Pass/);
-    const countedAfterAnon = await m.Book.findById(bookId).lean();
-    assert.equal(countedAfterAnon.downloadCount, 0, 'the blocked download does not count');
-
-    // A student holding a pass gets the file, byte for byte, and the counter moves.
-    const passHolder = await withPass('student', 30);
-    const passCookie = Object.entries(passHolder.c.jar).map(([k, v]) => `${k}=${v}`).join('; ');
-    const passDl = await fetch(`${shareUrl}/file?download=1`, { headers: { Cookie: passCookie } });
-    assert.equal(passDl.status, 200);
-    assert.match(passDl.headers.get('content-disposition') ?? '', /^attachment/);
-    assert.ok(Buffer.from(await passDl.arrayBuffer()).equals(pdf), 'the pass-holders download is the uploaded PDF');
+    assert.equal(anonDl.status, 200);
+    assert.match(anonDl.headers.get('content-disposition') ?? '', /^attachment/);
+    assert.ok(Buffer.from(await anonDl.arrayBuffer()).equals(pdf));
     const counted = await m.Book.findById(bookId).lean();
     assert.equal(counted.downloadCount, 1);
 
@@ -658,7 +637,7 @@ describe('Library shelf, reader, download and the Student Pass gate (integration
     });
     assert.equal(noteUpload.status, 200, await noteUpload.text());
 
-    const noteShare = await admin.c.call('GET', `/library/notes/${noteId}/share`);
+    const noteShare = await student.c.call('GET', `/library/notes/${noteId}/share`);
     assert.equal(noteShare.status, 200, JSON.stringify(noteShare.json));
     const noteUrl = noteShare.json.shareUrl;
     assert.match(noteUrl, /\/s\/note\//);
@@ -853,7 +832,7 @@ describe('Library shelf, reader, download and the Student Pass gate (integration
     assert.equal(unknown.status, 400);
 
     const created = await admin.c.call('POST', '/library/notes', {
-      body: { subjectCode: code, title: 'Limits, week 3', level: '100', semester: 'first' },
+      body: { subjectCode: code, title: 'Limits, week 3', level: '100', semester: 'first', visibility: 'paid' },
     });
     assert.equal(created.status, 201, JSON.stringify(created.json));
     assert.equal(created.json.subjectCode, code);
@@ -893,13 +872,16 @@ describe('Library shelf, reader, download and the Student Pass gate (integration
     const wrongLevel = await admin.c.call('GET', `/library/notes?subject=${code}&level=200`);
     assert.equal(wrongLevel.json.total, 0);
 
-    // Published notes are free to view; the pass gate is on downloads.
+    // Even notes restricted from public sharing are available to signed-in students.
     const student = await account();
     const freeList = await student.c.call('GET', `/library/notes?subject=${code}`);
     assert.equal(freeList.status, 200, JSON.stringify(freeList.json));
     assert.equal(freeList.json.total, 1);
-    const passHolder = await withPass('student', 30);
-    assert.equal((await passHolder.c.call('GET', `/library/notes?subject=${code}`)).status, 200);
+    assert.equal(freeList.json.notes[0].access.download, 'account');
+    assert.equal((await student.c.call('GET', `/library/notes/${noteId}`)).json.imageUrls.length, 2);
+    const noteDownload = await student.c.call('GET', `/library/notes/${noteId}/download`);
+    assert.equal(noteDownload.status, 200);
+    assert.match(noteDownload.json.url, /X-Amz-Signature=/);
 
     const removed = await admin.c.call('DELETE', `/library/notes/${noteId}`);
     assert.equal(removed.status, 200, JSON.stringify(removed.json));

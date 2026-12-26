@@ -1,12 +1,13 @@
 # Frontend contracts: index and checklist
 
-These docs are written by the frontend work for the backend to review and build. The frontend runs on sample data today, so every item below is
-**not live until the backend ships it**. Newest decisions are at the bottom of each file.
+Use the current student Library contract below for Library access. The other
+docs contain frontend proposals and implementation checklists; a proposal is
+not live until the backend ships it.
 
 | Doc | What it covers |
 |---|---|
-| `FRONTEND_UPDATE.md` | Hall of Fame, optional username, Live CBT polling, Library gate pointer |
-| `LIBRARY_GATE.md` | Library read/download needs the Student Pass (`library` entitlement, `402 PLAN_REQUIRED`) |
+| [FRONTEND_UPDATE.md](FRONTEND_UPDATE.md) | Hall of Fame, optional username and Live CBT polling. Its Library paywall instructions are superseded by the contract below. |
+| [LIBRARY_GATE.md](LIBRARY_GATE.md) | Current student Library contract: sign in to read, download or share eligible published material without a Student Pass. |
 | `EVERYONE_REQUIREMENTS.md` | Testflow for Everyone: payouts and the revenue split, tenant sites and share images, onboarding, tenant API, simplified product model, plan upgrades, earnings and invoices, Live CBT Studio-only |
 | `EVERYONE_EXAMS_SPEC.md` | Exams, question banks, results, flags, corrections visibility, live mode, announcements (review this one first) |
 
@@ -14,7 +15,7 @@ These docs are written by the frontend work for the backend to review and build.
 
 **Testflow (students)**
 - [x] `GET /api/leaderboard` overall board, `rank` and `me` on subject boards (FRONTEND_UPDATE 1)
-- [x] `library` entitlement, `402` on pages and download, backfill for existing passes (LIBRARY_GATE)
+- [x] Student Library: signed-in reading and downloads for all published materials; no Student Pass for eligible public sharing ([LIBRARY_GATE.md](LIBRARY_GATE.md)).
 - [ ] Notification preferences sync, optional (FRONTEND_UPDATE 4). **Not built yet; no preferences store.**
 
 **Testflow for Everyone, organiser**

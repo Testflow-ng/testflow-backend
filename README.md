@@ -110,27 +110,24 @@ npm run test:db:down        # Stop test MongoDB container
 
 Integration suites exercise real MongoDB flows including: identity/auth, organizations/everybody, memberships/students, subscriptions/entitlements, payments/webhook dispatch, domains/org console flows, exam attempts/org exam flow/live CBT, **library** (shelf browse, metadata, download, and one-time book purchase), ads/advertising, study/leaderboard/feedback (see `tests/*.integration.test.js`).
 
-**Library features now covered by integration tests:**
-- **Shelf browse:** `GET /api/v1/public/library/books` — free, with search/filter/paging
-- **Book detail:** `GET /api/v1/public/library/books/:id` — metadata only (no `fileKey`/`url`)
-- **Reading:** `GET /api/v1/public/library/books/:id/pages?page=` — one page, clamped out-of-range
-- **Bookmarks & progress:** free operations, toggles and `PUT /:id/progress`
-- **Download:** `GET /api/v1/public/library/books/:id/download` — signed R2 URL, 60/hr rate limit
-- **Student Organisation Library:** `/org-console/organizations/:id/library/books` — CRUD for books, PDF uploads by bytes, `group` visibility refused
-- **Student org shelf:** `GET /api/v1/public/library/books` (org) — only `all_students` and `paid` visibility served, legacy `group` refused
-- **Student org download:** signed URLs only after payment verification
-- **Book purchase:** `POST /api/v1/public/library/books/:id/checkout` — Paystack payment, idempotent re-checks
-- **Consoles:** PDF storage against storage-Mb quota, replacement removes old file from R2, `fileKey` never leaks
-- **Seed:** `npm run seed` now runs `seedLibrary()` automatically
+**Student Library (`/api/library`):** See the [student Library access contract](docs/frontend/LIBRARY_GATE.md) for the shelf, reader, bookmarks, progress, signed downloads and share links. `npm run seed` seeds the student shelf.
+
+**Organization Library:** These integration tests exercise separate tenant access rules:
+- **Book management:** `/org-console/organizations/:id/library/books` — CRUD, PDF uploads and storage quotas. File replacement removes the old file from R2.
+- **Tenant shelf:** `GET /api/v1/public/library/books` — list and open metadata for `all_students` and `paid` books. Legacy `group` visibility is not served.
+- **Download:** `GET /api/v1/public/library/books/:id/download` — signed URL, with payment verification for paid books.
+- **Book purchase:** `POST /api/v1/public/library/books/:id/checkout` — Paystack payment with idempotent status checks.
 
 ## Library access, public course pages and CI
 
-Library access policy (slides/notes free to read, downloads pass-gated,
-student notes moderated as drafts, book writes admin-only) and the public
-course shelf API (`GET /api/public/library/courses/:slug`, OG HTML/image,
-dynamic sitemap, material-request demand capture) are documented in
-[docs/public-course-pages.md](docs/public-course-pages.md). Flags live in
-`.env.example` (`LIBRARY_*`, `PUBLIC_SITE_URL`).
+Sign in to the student Library to read or download any published material
+without a Student Pass. You can also share eligible published materials;
+anyone with a valid public share link can open it without a pass.
+
+See the [public course pages contract](docs/public-course-pages.md) for the
+course shelf API (`GET /api/public/library/courses/:slug`), social previews,
+sitemap and material requests. `.env.example` documents the remaining
+settings for student note uploads, public course pages and `PUBLIC_SITE_URL`.
 
 CI (`.github/workflows/ci.yml`) runs unit tests, lint, a PolinRider payload
 grep, a grep-based secret scan and integration tests against a MongoDB

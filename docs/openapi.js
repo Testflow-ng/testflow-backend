@@ -1,4 +1,6 @@
 const api = '/api';
+const str = (extra = {}) => ({ type: 'string', ...extra });
+const int = (extra = {}) => ({ type: 'integer', ...extra });
 const json = (schema, example) => ({
   required: true,
   content: { 'application/json': { schema, ...(example ? { example } : {}) } },
@@ -51,8 +53,8 @@ window.testflowOpenApi = {
     { name: 'Feedback', description: 'Product feedback from students, and the admin queue that answers it' },
     { name: 'Study', description: 'Reporting and saving a question, and the public link for a finished result' },
     { name: 'Advertising', description: 'Provider-aware advertising: which provider may run on which placement, for whom. Separate from the Testflow Ads marketplace.' },
-    { name: 'Billing', description: 'The student pass that removes advertising, unlocks hosting a live CBT session and opens the Library' },
-    { name: 'Library', description: 'The book shelf, the reader, bookmarks and reading progress. Browsing, bookmarks and progress are free; reading a page and downloading a file are part of the Student Pass.' },
+    { name: 'Billing', description: 'Student Pass plans, including ad removal and Live CBT hosting' },
+    { name: 'Library', description: 'Sign in to read or download published material, including items marked as paid. Creating a public link for eligible published material also requires sign-in. None of these actions requires a Student Pass.' },
     { name: 'Everybody', description: 'Organization accounts (the Everybody product): the organization, its members, invitations, org subscriptions, the console (exams, question bank, students, the organization library, payouts, earnings, domains) and the hosted site builder, plus the tenant site API its students sign in to' },
     { name: 'Live CBT', description: 'Host-run live sittings joined by share link: the waiting room, approvals, question delivery, submission and results. Hosting needs the `live_cbt_host` entitlement; joining is free. The socket at `WS /ws/live-cbt/{shareCode}` pushes the same events as the SSE stream.' },
   ],
@@ -762,8 +764,6 @@ Object.assign(window.testflowOpenApi.components.responses, {
   RateLimited: { description: 'RATE_LIMITED — too many requests', content: { 'application/json': { schema: ref('Error') } } },
 });
 
-const str = (extra = {}) => ({ type: 'string', ...extra });
-const int = (extra = {}) => ({ type: 'integer', ...extra });
 Object.assign(window.testflowOpenApi.components.schemas, {
   AdsCampaignStatus: { type: 'string', enum: ['draft', 'pending_payment', 'pending_review', 'rejected', 'scheduled', 'active', 'suspended', 'expired', 'removed', 'cancelled', 'archived'], description: 'draft → pending_payment → pending_review → active|scheduled → expired → archived. rejected → pending_review (resubmit). active|scheduled → suspended → active. active|scheduled|suspended → removed.' },
   AdsRegisterInput: { type: 'object', required: ['fullName', 'email', 'password', 'confirmPassword', 'businessName'], properties: { fullName: str({ minLength: 2, maxLength: 120 }), email: str({ format: 'email' }), password: str({ format: 'password', minLength: 8, maxLength: 72, description: 'Letters and numbers required' }), confirmPassword: str({ format: 'password' }), businessName: str({ minLength: 2, maxLength: 120 }), contactPhone: str({ maxLength: 20 }) } },
@@ -856,7 +856,6 @@ const tagged = (tag, summary, options = {}) => {
   if (options.notFound) op.responses['404'] = { $ref: '#/components/responses/NotFound' };
   if (options.rateLimited) op.responses['429'] = { $ref: '#/components/responses/RateLimited' };
   if (options.conflict) op.responses['409'] = { description: options.conflict, content: { 'application/json': { schema: ref('Error') } } };
-  if (options.payment) op.responses['402'] = { description: options.payment, content: { 'application/json': { schema: ref('Error') } } };
   if (options.forbidden) op.responses['403'] = { description: options.forbidden, content: { 'application/json': { schema: ref('Error') } } };
   if (options.unavailable) op.responses['503'] = { description: options.unavailable, content: { 'application/json': { schema: ref('Error') } } };
   if (options.admin) op.responses['403'] = { $ref: '#/components/responses/Forbidden' };
@@ -887,7 +886,7 @@ Object.assign(window.testflowOpenApi.paths, {
     get: tagged('Billing', 'List the student plans (all available tiers, including Plus)', { security: false, response: { type: 'object', properties: { products: { type: 'array', items: ref('StudentPlan') } } }, description: 'Prices come from the server catalogue. Checkout takes a plan key and never a price. Currently available: Plus/pass_30d; additional tiers may be present with `available:false`/`comingSoon:true`.' }),
   },
   [`${api}/billing/entitlement`]: {
-    get: tagged('Billing', 'Get what the signed-in student holds', { response: { type: 'object', properties: { entitlement: ref('StudentEntitlement') } }, description: 'Includes `liveCbtHost` and `library`, the gates the frontend reads before offering the host button and the reader, and `adFree`, which tells it to hide the ad slots.' }),
+    get: tagged('Billing', 'Get what the signed-in student holds', { response: { type: 'object', properties: { entitlement: ref('StudentEntitlement') } }, description: 'Use `liveCbtHost` for hosting a Live CBT session and `adFree` for ad visibility. Billing still returns the legacy `library` fields for compatibility; they do not control Library access.' }),
   },
   [`${api}/billing/ad-free/checkout`]: {
     post: tagged('Billing', 'Start or recover a student plan purchase (default native bank transfer)', { body: ref('PlanCheckoutInput'), response: ref('PurchaseResponse'), created: true, errors: true, notFound: true, rateLimited: true, unavailable: 'PAYMENT_NOT_CONFIGURED: no payment provider is configured', description: 'Server-priced. Default `paymentMethod` is `paystack_bank_transfer` (`channels=["bank_transfer"]`) for all available student plans, including Plus (pass_30d). Returns transfer instructions (bank/account/amount/expiry/reference when provided by Paystack) and no redirect by default. Legacy `paystack_checkout` may return `authorizationUrl`. A repeated `idempotencyKey` or `Idempotency-Key` header returns the original purchase with 200 and no duplicate provider init. Activation happens only after provider-confirmed success (status verify/webhook); never on client "I have paid".' }),
@@ -919,12 +918,8 @@ Object.assign(window.testflowOpenApi.paths, {
 });
 
 // ---------------------------------------------------------------------------
-// Library: the shelf, the reader, bookmarks, reading progress and the download.
-//
-// Browsing, bookmarking and progress are free. Reading a page and downloading a file are part of
-// the Student Pass and answer `402 PLAN_REQUIRED` without a live `library` entitlement; an
-// administrator is exempt because they manage the shelf. No response here carries a file URL or a
-// storage key, so a link cannot be harvested from a list response.
+// Library: sign-in is required, but published materials do not require a Student Pass.
+// The shelf and book details do not expose download URLs or storage keys.
 // ---------------------------------------------------------------------------
 const bookIdParam = { name: 'id', in: 'path', required: true, schema: ref('ObjectId'), description: 'The book id.' };
 const bookShelfQuery = [
@@ -936,7 +931,8 @@ const bookShelfQuery = [
   { name: 'semester', in: 'query', schema: { type: 'string', enum: ['first', 'second'] } },
 ];
 const bookPageQuery = { name: 'page', in: 'query', schema: { type: 'integer', minimum: 1, default: 1 }, description: 'Clamped to 1..totalPages rather than refused.' };
-const PASS_REQUIRED = 'PLAN_REQUIRED: reading and downloading Library books needs a live `library` entitlement (a Student Pass).';
+const libraryNoteId = { name: 'id', in: 'path', required: true, schema: ref('ObjectId'), description: 'The note id.' };
+const SHARE_NOT_ALLOWED = 'SHARE_NOT_ALLOWED: items marked as paid cannot be shared publicly.';
 
 Object.assign(window.testflowOpenApi.paths, {
   [`${api}/library/books`]: {
@@ -949,7 +945,7 @@ Object.assign(window.testflowOpenApi.paths, {
     get: tagged('Library', 'Get one book', { parameters: [bookIdParam], response: ref('BookResponse'), notFound: true }),
   },
   [`${api}/library/books/{id}/pages`]: {
-    get: tagged('Library', 'Read one page', { parameters: [bookIdParam, bookPageQuery], response: ref('BookPagesResponse'), payment: PASS_REQUIRED, notFound: true, description: 'One page at a time, so the client never pulls a whole book. An out-of-range page is clamped, and a page that is not published yet answers with no blocks, which is not the same as a missing book.' }),
+    get: tagged('Library', 'Read one page', { parameters: [bookIdParam, bookPageQuery], response: ref('BookPagesResponse'), notFound: true, description: 'Read one page of a published book without a Student Pass. An out-of-range page is clamped. A page with no published blocks returns an empty block list; an unpublished or unknown book returns 404.' }),
   },
   [`${api}/library/books/{id}/bookmark`]: {
     post: tagged('Library', 'Toggle a book bookmark', { parameters: [bookIdParam], response: ref('BookBookmarkResponse'), notFound: true, description: 'A toggle, not a desired state: the answer carries the new state, so the button never has to know whether it was saving or unsaving. Free.' }),
@@ -958,7 +954,13 @@ Object.assign(window.testflowOpenApi.paths, {
     put: tagged('Library', 'Save where the caller stopped', { parameters: [bookIdParam], body: ref('BookProgressInput'), response: ref('BookProgressResponse'), errors: true, notFound: true, description: 'Upserts the caller row, clamps the page to the book and computes the percentage from the page count. A client-supplied `percent` is accepted and ignored. Free.' }),
   },
   [`${api}/library/books/{id}/download`]: {
-    get: tagged('Library', 'Mint a short-lived download URL', { parameters: [bookIdParam], response: ref('BookDownloadResponse'), payment: PASS_REQUIRED, notFound: true, forbidden: 'DOWNLOAD_NOT_AVAILABLE: the book has no published file yet', rateLimited: true, unavailable: 'STORAGE_NOT_CONFIGURED: file storage is not configured', description: 'Signed and short-lived, so a forwarded link dies with the pass. A repeated request reuses a still-valid URL rather than minting a new signature every tap. The storage key is never returned.' }),
+    get: tagged('Library', 'Mint a short-lived download URL', { parameters: [bookIdParam], response: ref('BookDownloadResponse'), notFound: true, forbidden: 'DOWNLOAD_NOT_AVAILABLE: the book has no downloadable PDF', rateLimited: true, unavailable: 'STORAGE_NOT_CONFIGURED: file storage is not configured', description: 'Download a published book without a Student Pass. Use the signed URL before `expiresAt`. The API may reuse a still-valid URL. To share the book publicly, use its share endpoint instead.' }),
+  },
+  [`${api}/library/books/{id}/share`]: {
+    get: tagged('Library', 'Get or create a public share link for a book', { parameters: [bookIdParam], response: ref('LibraryShareResponse'), notFound: true, forbidden: SHARE_NOT_ALLOWED, description: 'Requires sign-in but no Student Pass. The book must be published. Anyone with a valid `shareUrl` can open the public page and download its PDF, if available, without signing in.' }),
+  },
+  [`${api}/library/notes/{id}/share`]: {
+    get: tagged('Library', 'Get or create a public share link for a note', { parameters: [libraryNoteId], response: ref('LibraryShareResponse'), notFound: true, forbidden: SHARE_NOT_ALLOWED, description: 'Requires sign-in but no Student Pass. The note must be published. Anyone with a valid `shareUrl` can view its images without signing in.' }),
   },
 });
 
@@ -969,9 +971,9 @@ Object.assign(window.testflowOpenApi.components.schemas, {
   AdvertisingConfig: { type: 'object', properties: { version: int(), providers: { type: 'object', properties: { testflow: ref('AdProviderConfig'), google_adsense: ref('AdProviderConfig') } }, placements: { type: 'array', items: ref('Placement') }, issues: { type: 'array', items: { type: 'object', properties: { level: str({ enum: ['warn', 'error'] }), provider: str(), code: str(), message: str() } } } } },
   EligibilityProvider: { type: 'object', properties: { eligible: { type: 'boolean', description: 'Permitted, not guaranteed to fill' }, reason: str({ enum: ['ELIGIBLE', 'PLACEMENT_RESTRICTED', 'PLACEMENT_PROVIDER_UNSUPPORTED', 'AD_FREE_ENTITLEMENT', 'CONSENT_WITHHELD', 'CONSENT_REQUIRED', 'PROVIDER_DISABLED', 'AUTH_REQUIRED'] }) } },
   Eligibility: { type: 'object', properties: { placement: ref('PlacementId'), service: { type: 'array', items: str(), description: 'The contexts this placement is approved for' }, placementKnown: { type: 'boolean' }, placementEnabled: { type: 'boolean' }, authenticated: { type: 'boolean' }, consent: str({ enum: ['granted', 'denied', 'unknown'] }), adFree: { type: 'boolean', description: 'A verified paid entitlement, never a client claim' }, entitlementStatus: str({ enum: ['free', 'active', 'expired'] }), providers: { type: 'object', properties: { testflow: ref('EligibilityProvider'), google_adsense: ref('EligibilityProvider') } }, adsEnabled: { type: 'boolean' }, reason: { nullable: true, type: 'string', description: 'Why nothing may serve, when nothing may serve' }, configVersion: int(), checkedAt: str({ format: 'date-time' }) } },
-  StudentPlan: { type: 'object', properties: { key: str({ enum: ['pass_30d', 'pass_90d'] }), name: str(), description: str(), priceMinor: int({ description: 'Minor units (kobo)' }), currency: str({ example: 'NGN' }), durationDays: int(), removesAds: { type: 'boolean' }, entitlements: { type: 'object', properties: { adFree: { type: 'boolean' }, liveCbtHost: { type: 'boolean' }, library: { type: 'boolean', description: 'Reading and downloading Library books' } } } } },
-  EntitlementKey: { type: 'string', enum: ['ad_free', 'live_cbt_host', 'library'], description: 'ad_free suppresses both advertising providers. live_cbt_host only unlocks hosting a live CBT session, and suppresses nothing. library only unlocks reading and downloading Library books. Each is independent of the others.' },
-  StudentEntitlement: { type: 'object', properties: { userId: ref('ObjectId'), status: str({ enum: ['free', 'active', 'expired'] }), planKey: str({ nullable: true }), entitlements: { type: 'object', properties: { ad_free: { type: 'boolean' }, live_cbt_host: { type: 'boolean' }, library: { type: 'boolean' } } }, adFree: { type: 'boolean' }, liveCbtHost: { type: 'boolean' }, library: { type: 'boolean', description: 'The Library gate the frontend reads before offering the reader; admins are exempt' }, activeKeys: { type: 'array', items: ref('EntitlementKey') }, expiresAt: str({ format: 'date-time', nullable: true, description: 'Null means it does not expire' }), lastPaidAt: str({ format: 'date-time', nullable: true }), verifiedAt: str({ format: 'date-time' }) } },
+  StudentPlan: { type: 'object', properties: { key: str({ enum: ['pass_30d', 'pass_90d'] }), name: str(), description: str(), priceMinor: int({ description: 'Minor units (kobo)' }), currency: str({ example: 'NGN' }), durationDays: int(), removesAds: { type: 'boolean' }, entitlements: { type: 'object', properties: { adFree: { type: 'boolean' }, liveCbtHost: { type: 'boolean' }, library: { type: 'boolean', description: 'Legacy billing field. Does not control Library access.' } } } } },
+  EntitlementKey: { type: 'string', enum: ['ad_free', 'live_cbt_host', 'library'], description: '`ad_free` suppresses both advertising providers. `live_cbt_host` unlocks hosting a Live CBT session. `library` remains a valid legacy billing key but does not control Library access.' },
+  StudentEntitlement: { type: 'object', properties: { userId: ref('ObjectId'), status: str({ enum: ['free', 'active', 'expired'] }), planKey: str({ nullable: true }), entitlements: { type: 'object', properties: { ad_free: { type: 'boolean' }, live_cbt_host: { type: 'boolean' }, library: { type: 'boolean', description: 'Legacy billing field. Does not control Library access.' } } }, adFree: { type: 'boolean' }, liveCbtHost: { type: 'boolean' }, library: { type: 'boolean', description: 'Legacy billing field. Does not control Library access.' }, activeKeys: { type: 'array', items: ref('EntitlementKey') }, expiresAt: str({ format: 'date-time', nullable: true, description: 'Null means it does not expire' }), lastPaidAt: str({ format: 'date-time', nullable: true }), verifiedAt: str({ format: 'date-time' }) } },
   PlanCheckoutInput: { type: 'object', required: ['planKey'], additionalProperties: false, properties: { planKey: str({ enum: ['pass_30d', 'pass_90d'], description: 'Server-priced plan key from /api/billing/ad-free/products (Plus=pass_30d; pass_90d may be unavailable/coming soon).' }), idempotencyKey: str({ minLength: 8, maxLength: 120 }), paymentMethod: str({ enum: ['paystack_bank_transfer', 'paystack_checkout'], description: 'Default paystack_bank_transfer for all student plan checkouts.' }) } },
   StudentTransferInstructions: { type: 'object', nullable: true, description: 'Provider-returned native bank transfer instructions (only fields Paystack returns; never fabricated).', properties: { bankName: str({ nullable: true }), accountName: str({ nullable: true }), accountNumber: str({ nullable: true }), amountKobo: int({ nullable: true }), currency: str({ nullable: true }), expiresAt: str({ format: 'date-time', nullable: true }), transferReference: str({ nullable: true }), displayText: str({ nullable: true }), channel: str({ nullable: true }) } },
   Purchase: { type: 'object', properties: { id: ref('ObjectId'), reference: str(), planKey: str(), planName: str({ nullable: true }), amountKobo: int(), currency: str(), status: str({ enum: ['initialized', 'paid', 'failed', 'abandoned', 'refunded'] }), paymentState: str({ enum: ['initializing', 'awaiting_transfer', 'processing', 'success', 'failed', 'expired'], description: 'Normalized frontend-facing state derived from status/payment method/provider timing. `status` remains backward-compatible.' }), provider: str({ enum: ['paystack', 'none'] }), paymentMethod: str({ enum: ['paystack_checkout', 'paystack_bank_transfer'], nullable: true }), authorizationUrl: str({ format: 'uri', nullable: true, description: 'Legacy checkout only; usually null for native bank transfer.' }), transferInstructions: { $ref: '#/components/schemas/StudentTransferInstructions' }, providerChannel: str({ nullable: true }), paidAt: str({ format: 'date-time', nullable: true }), verifiedAt: str({ format: 'date-time', nullable: true }), refundedAt: str({ format: 'date-time', nullable: true }), createdAt: str({ format: 'date-time' }) } },
@@ -1095,10 +1097,16 @@ Object.assign(window.testflowOpenApi.components.schemas, {
       year: { type: 'integer', nullable: true },
       topics: { type: 'array', items: str() },
       bookmarked: { type: 'boolean', description: 'Per caller, and always present.' },
+      hasFile: { type: 'boolean', description: 'Whether the book has a usable PDF.' },
+      visibility: str({ enum: ['all_students', 'paid'], description: 'Paid markers restrict public sharing, not signed-in Library access.' }),
+      priceMinor: int({ description: 'A positive value marks the book as paid for public sharing.' }),
+      access: ref('SignedInLibraryAccess'),
       updatedAt: str({ format: 'date-time' }),
     },
   },
   BookResponse: { type: 'object', properties: { book: ref('Book') } },
+  LibraryShareResponse: { type: 'object', required: ['token', 'shareUrl'], properties: { token: str(), shareUrl: str({ format: 'uri' }) } },
+  SignedInLibraryAccess: { type: 'object', description: 'Access inside the signed-in Library. Does not indicate whether the item can be shared publicly.', properties: { tier: str({ enum: ['free'] }), read: str({ enum: ['free'] }), download: str({ enum: ['account'] }), requiresAccountForRead: { type: 'boolean', enum: [true] }, locked: { type: 'boolean', enum: [false] } } },
   BookListResponse: { type: 'object', properties: { books: { type: 'array', items: ref('Book') }, page: int({ description: 'Clamped to 1..pageCount.' }), pageCount: int({ description: 'At least 1, even when the result is empty.' }), total: int() } },
   BookPageBlock: { type: 'object', properties: { type: str({ enum: ['heading', 'paragraph'], description: 'A discriminated union the reader switches on; an unknown type is ignored, not an error.' }), text: str() } },
   BookPagesResponse: { type: 'object', description: 'One page of readable content. No answer keys apply here: it is prose, not a question.', properties: { bookId: ref('ObjectId'), page: int({ description: 'Clamped to 1..totalPages.' }), totalPages: int(), blocks: { type: 'array', items: ref('BookPageBlock'), description: 'Empty when the page is not published yet. The reader says so rather than showing a missing-book error.' } } },
