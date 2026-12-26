@@ -42,6 +42,19 @@ describe('integrity settings (unit)', () => {
     assert.equal(merged.singleAttempt, true);
   });
 
+  it('a Mongoose subdocument keeps its settings instead of resetting to defaults', () => {
+    // The sitting view and focus-loss evaluation pass attempt.integrity,
+    // a subdocument. Spreading it copies internals, not fields.
+    const attempt = new OrgAttempt({
+      organization: oid, exam: oid, student: oid, endsAt: new Date(Date.now() + 60_000),
+      integrity: strict({ maxFocusLoss: 2, focusLossAction: 'warn', singleAttempt: true }),
+    });
+    assert.deepEqual(normalizeIntegrity(attempt.integrity), {
+      strictMode: true, disableCopy: true, maxFocusLoss: 2,
+      focusLossAction: 'warn', singleAttempt: true, allowRetakes: false,
+    });
+  });
+
   it('unknown keys are dropped and out-of-range values are clamped', () => {
     const out = normalizeIntegrity({ maxFocusLoss: 99, focusLossAction: 'expel', webcam: true });
     assert.equal(out.maxFocusLoss, 20);
