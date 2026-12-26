@@ -9,7 +9,14 @@ import { User } from '../models/User.js';
 import { ExamSession } from '../models/ExamSession.js';
 import { QuestionImportBatch } from '../models/QuestionImportBatch.js';
 import { AppError } from '../utils/AppError.js';
-import { createBook, updateBook, usableFileKey } from './library.service.js';
+import { createBook, updateBook, usableFileKey, uploadBookFile, deleteBook as deleteBookService, setNoteStatus as setNoteStatusService, deleteNote as deleteNoteService, createNote as createNoteService, uploadNoteImages as uploadNoteImagesService } from './library.service.js';
+import { presignPut, getObjectBuffer, deleteObject } from '../utils/r2.js';
+import { updateSubject as updateSubjectService, deleteSubject as deleteSubjectService, createSubject as createSubjectService } from './subject.service.js';
+import { createQuestion as createQuestionService, bulkCreateQuestions as bulkCreateQuestionsService, updateQuestion as updateQuestionService, deleteQuestion as deleteQuestionService } from './question.service.js';
+import { updateForAdmin as updateFeedbackService } from './feedback.service.js';
+import { resolveForAdmin as resolveFlagService } from './questionFlag.service.js';
+import { setMaterialRequestStatus as setMaterialRequestStatusService } from './publicLibrary.service.js';
+import { hasScope } from './apiToken.service.js';
 import { listSubjects } from './subject.service.js';
 import { listSubjectTopics } from './question.service.js';
 import { listForAdmin as listFeedbackForAdmin } from './feedback.service.js';
@@ -234,4 +241,206 @@ export const createQuestionDraftBatch = async (actor, { subjectCode, sourceBookI
     counts: batch.counts, questionIds: batch.questionIds.map(String),
   };
   return { result, targetId: batch._id, batchId: batch._id, after: result };
+};
+
+
+/* ------------------------------------------------- publish / upload / delete */
+
+const requirePublishScope = (ctx, what) => {
+  if (!hasScope(ctx?.apiToken, 'library:publish')) {
+    throw new AppError(403, 'INSUFFICIENT_SCOPE', `This token lacks the library:publish scope needed to ${what}.`);
+  }
+};
+
+/**
+ * Mint a short-lived signed PUT URL for a book PDF. The file lands under a
+ * staging key; nothing on the book changes until completeBookUpload verifies
+ * the bytes (PDF header, size, optional SHA-256) and attaches them.
+ * Replacing a published book's file is a publish-level action.
+ */
+export const createBookUploadUrl = async (ctx, { bookId, fileName }) => {
+  const book = await Book.findById(bookId).lean();
+  if (!book) throw new AppError(404, 'BOOK_NOT_FOUND', 'Book not found.');
+  if (book.published) requirePublishScope(ctx, 'replace a published book file');
+  const uploadKey = `library/uploads/${book._id}/${crypto.randomUUID()}.pdf`;
+  const signed = presignPut(uploadKey, { expiresSec: 900 });
+  return {
+    bookId: String(book._id), uploadKey, uploadUrl: signed.uploadUrl,
+    method: 'PUT', contentType: 'application/pdf', expiresInSec: signed.expiresInSec,
+    maxBytes: 50 * 1024 * 1024, fileName: fileName ?? null,
+    next: 'PUT the PDF bytes to uploadUrl, then call testflow_complete_book_upload with bookId and uploadKey.',
+  };
+};
+
+const attachPdfBuffer = async (ctx, actor, { bookId, buffer, publish }) => {
+  const book = await Book.findById(bookId).lean();
+  if (!book) throw new AppError(404, 'BOOK_NOT_FOUND', 'Book not found.');
+  if (book.published || publish) requirePublishScope(ctx, publish ? 'publish a book' : 'replace a published book file');
+  const uploaded = await uploadBookFile(actor._id, bookId, { buffer, originalname: 'book.pdf', mimetype: 'application/pdf' });
+  let view = uploaded.book;
+  if (publish && !view.published) view = await updateBook(actor._id, bookId, { published: true });
+  const safe = { ...view };
+  delete safe.fileKey; delete safe.shareToken;
+  return { result: { book: safe, sizeBytes: uploaded.sizeBytes, hasFile: true }, targetId: bookId, before: bookView(book), after: safe };
+};
+
+export const completeBookUpload = async (ctx, actor, { bookId, uploadKey, sha256, sizeBytes, publish = false }) => {
+  const prefix = `library/uploads/${bookId}/`;
+  if (!String(uploadKey).startsWith(prefix) || !String(uploadKey).endsWith('.pdf') || String(uploadKey).includes('..')) {
+    throw new AppError(422, 'INVALID_UPLOAD_KEY', 'uploadKey must be the staging key returned by testflow_create_book_upload.');
+  }
+  let object;
+  try { object = await getObjectBuffer(uploadKey); }
+  catch { throw new AppError(404, 'UPLOAD_NOT_FOUND', 'No uploaded file found for that uploadKey. PUT the PDF first.'); }
+  const buffer = object.buffer;
+  if (sizeBytes !== undefined && buffer.length !== sizeBytes) {
+    throw new AppError(422, 'UPLOAD_SIZE_MISMATCH', `Uploaded ${buffer.length} bytes, expected ${sizeBytes}.`);
+  }
+  if (sha256) {
+    const digest = crypto.createHash('sha256').update(buffer).digest('hex');
+    if (digest !== String(sha256).toLowerCase()) throw new AppError(422, 'UPLOAD_CHECKSUM_MISMATCH', 'Uploaded file checksum does not match.');
+  }
+  const outcome = await attachPdfBuffer(ctx, actor, { bookId, buffer, publish });
+  await deleteObject(uploadKey).catch(() => {});
+  return outcome;
+};
+
+export const uploadBookFileBase64 = async (ctx, actor, { bookId, fileBase64, sha256, publish = false }) => {
+  const clean = String(fileBase64).replace(/\s+/g, '');
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(clean) || clean.length % 4 !== 0) {
+    throw new AppError(422, 'INVALID_BASE64', 'fileBase64 is not valid base64.');
+  }
+  const buffer = Buffer.from(clean, 'base64');
+  if (sha256 && crypto.createHash('sha256').update(buffer).digest('hex') !== String(sha256).toLowerCase()) {
+    throw new AppError(422, 'UPLOAD_CHECKSUM_MISMATCH', 'File checksum does not match.');
+  }
+  return attachPdfBuffer(ctx, actor, { bookId, buffer, publish });
+};
+
+export const setBookPublished = async (actor, { id, published }) => {
+  const before = await Book.findById(id).lean();
+  if (!before) throw new AppError(404, 'BOOK_NOT_FOUND', 'Book not found.');
+  if (published && !usableFileKey(before)) {
+    throw new AppError(422, 'BOOK_HAS_NO_FILE', 'Upload a PDF before publishing this book.');
+  }
+  const book = await updateBook(actor._id, id, { published });
+  const safe = { ...book }; delete safe.fileKey; delete safe.shareToken;
+  return { result: safe, targetId: id, before: bookView(before), after: safe };
+};
+
+export const deleteBookTool = async (actor, { id }) => {
+  const before = await Book.findById(id).lean();
+  if (!before) throw new AppError(404, 'BOOK_NOT_FOUND', 'Book not found.');
+  const result = await deleteBookService(actor._id, id);
+  return { result, targetId: id, before: bookView(before), after: result };
+};
+
+export const setNoteStatusTool = async (actor, { id, status }) => {
+  const note = await setNoteStatusService(actor, id, status);
+  return { result: note, targetId: id, after: note };
+};
+
+export const deleteNoteTool = async (actor, { id }) => {
+  const result = await deleteNoteService(actor, id);
+  return { result, targetId: id, after: result };
+};
+
+export const createNoteTool = async (ctx, actor, input) => {
+  if (input.status === 'published') requirePublishScope(ctx, 'publish a library note');
+  const note = await createNoteService(actor, input);
+  return { result: note, targetId: note.id, after: note };
+};
+
+export const uploadNoteImagesTool = async (actor, { id, imagesBase64 }) => {
+  const files = imagesBase64.map((b64) => ({ buffer: Buffer.from(String(b64).replace(/\s+/g, ''), 'base64') }));
+  const note = await uploadNoteImagesService(actor, id, files);
+  return { result: note, targetId: id, after: note };
+};
+
+/* ------------------------------------------------------- subjects/questions */
+
+export const createSubjectTool = async (actor, input) => {
+  const doc = await createSubjectService({ ...input, code: input.code ? String(input.code).toUpperCase().trim() : input.code });
+  const view = subjectView(doc);
+  return { result: view, targetId: doc._id, after: view };
+};
+
+export const updateSubjectTool = async (actor, { id, ...updates }) => {
+  const before = await Subject.findById(id).lean();
+  if (!before) throw new AppError(404, 'SUBJECT_NOT_FOUND', 'Subject not found.');
+  if (updates.code) updates.code = String(updates.code).toUpperCase().trim();
+  const doc = await updateSubjectService(id, updates);
+  const view = subjectView(doc);
+  return { result: view, targetId: id, before: subjectView(before), after: view };
+};
+
+export const deleteSubjectTool = async (actor, { id }) => {
+  const before = await Subject.findById(id).lean();
+  if (!before) throw new AppError(404, 'SUBJECT_NOT_FOUND', 'Subject not found.');
+  const questionCount = await Question.countDocuments({ subject: id });
+  await deleteSubjectService(id);
+  const result = { id, deleted: true, deletedQuestions: questionCount };
+  return { result, targetId: id, before: subjectView(before), after: result };
+};
+
+const questionDocView = async (doc) => {
+  const q = await Question.findById(doc._id).populate('subject', 'code title').lean();
+  return questionView(q);
+};
+
+export const createQuestionTool = async (actor, input) => {
+  const doc = await createQuestionService(input, actor._id);
+  const view = await questionDocView(doc);
+  return { result: view, targetId: doc._id, after: view };
+};
+
+export const bulkCreateQuestionsTool = async (actor, { questions }) => {
+  const docs = await bulkCreateQuestionsService(questions, actor._id);
+  const result = { created: docs.length, ids: docs.map((d) => String(d._id)) };
+  return { result, targetId: docs[0]?._id, after: result };
+};
+
+export const updateQuestionTool = async (actor, { id, ...updates }) => {
+  const before = await Question.findById(id).populate('subject', 'code title').lean();
+  if (!before) throw new AppError(404, 'QUESTION_NOT_FOUND', 'Question not found.');
+  const doc = await updateQuestionService(id, updates);
+  const view = await questionDocView(doc);
+  return { result: view, targetId: id, before: questionView(before), after: view };
+};
+
+export const deleteQuestionTool = async (actor, { id }) => {
+  const before = await Question.findById(id).populate('subject', 'code title').lean();
+  if (!before) throw new AppError(404, 'QUESTION_NOT_FOUND', 'Question not found.');
+  await deleteQuestionService(id);
+  const result = { id, deleted: true };
+  return { result, targetId: id, before: questionView(before), after: result };
+};
+
+export const bulkDeleteQuestionsTool = async (actor, { ids }) => {
+  const result = await Question.deleteMany({ _id: { $in: ids } });
+  const out = { deleted: result.deletedCount, ids };
+  return { result: out, after: out };
+};
+
+export const bulkToggleQuestionsTool = async (actor, { ids, isActive }) => {
+  const result = await Question.updateMany({ _id: { $in: ids } }, { $set: { isActive: Boolean(isActive) } });
+  const out = { updated: result.modifiedCount, isActive: Boolean(isActive), ids };
+  return { result: out, after: out };
+};
+
+/* ------------------------------------------------------------------- reviews */
+
+export const updateFeedbackTool = async (actor, { id, status, reply }) => {
+  const feedback = await updateFeedbackService(id, { status, reply }, actor._id);
+  return { result: feedback, targetId: id, after: feedback };
+};
+
+export const updateQuestionFlagTool = async (actor, { id, status, resolution }) => {
+  const flag = await resolveFlagService(id, { status, resolution }, actor._id);
+  return { result: flag, targetId: id, after: flag };
+};
+
+export const setMaterialRequestStatusTool = async (actor, { id, status }) => {
+  const row = await setMaterialRequestStatusService(id, status, actor);
+  return { result: row, targetId: id, after: row };
 };

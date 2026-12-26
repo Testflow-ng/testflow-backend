@@ -17,7 +17,7 @@ export const runIdempotentAdminAction = async ({ actor, apiToken, tool, scopes, 
     targetId: outcome.targetId ? String(outcome.targetId) : undefined,
     batchId: outcome.batchId,
     idempotencyKey, requestId, ip, userAgent, approvalNote,
-    before: outcome.before, after: outcome.after, result: outcome.result,
+    before: outcome.before, after: outcome.after, result: outcome.storedResult ?? outcome.result,
   });
   return { result: outcome.result, actionId: String(doc._id), replayed: false };
 };
