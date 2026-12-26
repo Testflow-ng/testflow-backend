@@ -2,7 +2,8 @@ import { AppError } from '../utils/AppError.js';
 import { Book } from '../models/Book.js';
 import { Note } from '../models/Note.js';
 import { generateShareToken } from '../utils/shareToken.js';
-import { requireLibraryAccess, usableFileKey } from './library.service.js';
+import { noteStatus, publishedNoteFilter, requireLibraryAccess, usableFileKey } from './library.service.js';
+import { accessForBook, accessForNote } from '../config/libraryAccess.js';
 
 /**
  * Public share links for Library books and notes.
@@ -49,9 +50,10 @@ const assertShareable = (doc, kind) => {
  * may not — they cannot open the book themselves either. Paid books cannot be shared at all.
  */
 export const mintBookShare = async (user, bookId, origin) => {
-  await requireLibraryAccess(user);
   const book = await Book.findOne({ _id: bookId, published: true });
   if (!book) throw new AppError(404, 'BOOK_NOT_FOUND', 'That book is not on the shelf.');
+  // Free slides can be shared by any signed-in student; other books keep the pass gate.
+  if (accessForBook(book).read !== 'free') await requireLibraryAccess(user);
   assertShareable(book, 'book');
   const token = await ensureShareToken(book);
   return { token, shareUrl: `${origin}/s/book/${token}` };
@@ -59,9 +61,11 @@ export const mintBookShare = async (user, bookId, origin) => {
 
 /** Mint (or return) the public link for a note. Same gates as a book: entitlement, and not paid. */
 export const mintNoteShare = async (user, noteId, origin) => {
-  await requireLibraryAccess(user);
   const note = await Note.findById(noteId);
-  if (!note) throw new AppError(404, 'NOTE_NOT_FOUND', 'That note does not exist.');
+  if (!note || noteStatus(note) !== 'published') {
+    throw new AppError(404, 'NOTE_NOT_FOUND', 'That note does not exist.');
+  }
+  if (accessForNote(note).read !== 'free') await requireLibraryAccess(user);
   assertShareable(note, 'note');
   const token = await ensureShareToken(note);
   return { token, shareUrl: `${origin}/s/note/${token}` };
@@ -95,7 +99,7 @@ export const noteShareImageKey = (note, index) => {
 
 /** Everything the public note page and its card print. Null for an unknown token. */
 export const findNoteShare = async (token) => {
-  const note = await Note.findOne({ shareToken: token, visibility: { $ne: 'paid' } }).populate('subject', 'code title').lean();
+  const note = await Note.findOne({ shareToken: token, visibility: { $ne: 'paid' }, ...publishedNoteFilter }).populate('subject', 'code title').lean();
   if (!note) return null;
   return {
     title: note.title,
@@ -110,4 +114,4 @@ export const findNoteShare = async (token) => {
 };
 
 /** The raw note document for the image and card handlers: keys are needed to serve the bytes. */
-export const findNoteShareDoc = (token) => Note.findOne({ shareToken: token, visibility: { $ne: 'paid' } }).populate('subject', 'code title').lean();
+export const findNoteShareDoc = (token) => Note.findOne({ shareToken: token, visibility: { $ne: 'paid' }, ...publishedNoteFilter }).populate('subject', 'code title').lean();

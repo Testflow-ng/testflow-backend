@@ -11,11 +11,11 @@ import { contentDisposition } from '../utils/contentDisposition.js';
  */
 
 export const listBooks = asyncHandler(async (req, res) => {
-  res.json(await library.listBooks(req.user._id, req.query));
+  res.json(await library.listBooks(req.user, req.query));
 });
 
 export const getBook = asyncHandler(async (req, res) => {
-  res.json({ book: await library.getBook(req.user._id, req.params.id) });
+  res.json({ book: await library.getBook(req.user, req.params.id) });
 });
 
 export const listReading = asyncHandler(async (req, res) => {
@@ -82,26 +82,31 @@ export const uploadBookFile = asyncHandler(async (req, res) => {
 
 
 export const listNotes = asyncHandler(async (req, res) => {
-  res.json(await library.listNotes(req.user._id, req.query));
+  res.json(await library.listNotes(req.user, req.query));
 });
 
 export const createNote = asyncHandler(async (req, res) => {
-  res.status(201).json(await library.createNote(req.user._id, req.body));
+  res.status(201).json(await library.createNote(req.user, req.body));
 });
 
 export const uploadNoteImages = asyncHandler(async (req, res) => {
-  res.json(await library.uploadNoteImages(req.user._id, req.params.id, req.files));
+  res.json(await library.uploadNoteImages(req.user, req.params.id, req.files));
 });
 
 export const deleteNote = asyncHandler(async (req, res) => {
-  res.json(await library.deleteNote(req.user._id, req.params.id));
+  res.json(await library.deleteNote(req.user, req.params.id));
 });
 
 export const getNote = asyncHandler(async (req, res) => {
-  res.json(await library.getNote(req.user._id, req.params.id));
+  res.json(await library.getNote(req.user, req.params.id));
+});
+
+/** PATCH /api/library/notes/:id/status — admin moderation (publish/draft/reject). */
+export const setNoteStatus = asyncHandler(async (req, res) => {
+  res.json(await library.setNoteStatus(req.user, req.params.id, req.body.status));
 });
 
 export const downloadNote = asyncHandler(async (req, res) => {
-  const file = await library.downloadNote(req.user._id, req.params.id);
+  const file = await library.downloadNote(req.user, req.params.id);
   res.json(file);
 });

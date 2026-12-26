@@ -61,6 +61,8 @@ const bookSchema = new mongoose.Schema(
 // The shelf's own filters, in the order the list applies them.
 bookSchema.index({ published: 1, level: 1, semester: 1 });
 bookSchema.index({ code: 1 });
+// Public course shelf: published materials for one course code, slides first.
+bookSchema.index({ code: 1, published: 1, bookType: 1, updatedAt: -1 });
 bookSchema.index({ shareToken: 1 }, { unique: true, sparse: true });
 // Case-insensitive search runs over these fields; a course code or a title is the common entry.
 bookSchema.index({ title: 1 });

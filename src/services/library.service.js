@@ -11,6 +11,7 @@ import { hasEntitlement } from './studentPlan.service.js';
 import { presignGet, putObject, deleteObject, getObjectBuffer } from '../utils/r2.js';
 import { prepareOrgImage } from './orgMedia.service.js';
 import { logger } from '../utils/logger.js';
+import { accessForBook, accessForNote, libraryAccess } from '../config/libraryAccess.js';
 
 /**
  * The Library: a paged shelf, per-student bookmarks and reading progress, a reader that serves one
@@ -18,11 +19,12 @@ import { logger } from '../utils/logger.js';
  *
  * Two rules shape this file:
  *
- *  1. Reading and downloading are part of the Student Pass. The gate sits on the two functions
- *     that hand out content (`getBookPages`, `getBookDownload`), not on the router, so every
- *     caller passes through it and it cannot be bypassed by reaching the service directly.
- *     Browsing the shelf, bookmarks and progress stay free, and an administrator is exempt
- *     because they manage the books.
+ *  1. Access policy lives in `config/libraryAccess.js`: slides and published notes are
+ *     free to read inline by default, downloads keep the Student Pass gate, textbooks and
+ *     paid items keep their existing gates. The gate sits on the functions that hand out
+ *     content, not on the router, so every caller passes through it. Browsing, bookmarks
+ *     and progress stay free, and an administrator is exempt because they manage the shelf.
+ *     Book writes are admin-only; student notes land as moderated drafts.
  *  2. A file URL is only ever produced by the gated download path. No shelf or detail response
  *     carries `fileKey` or a URL, so a link cannot be harvested from a list response and reused
  *     after a pass ends.
@@ -87,6 +89,33 @@ export const requireLibraryAccess = async (userOrId) => {
 };
 
 /** A book that is not on the shelf does not exist: unpublished and unknown read the same. */
+/**
+ * Shelf writes are administrator work. A Student Pass buys reading, never publishing:
+ * entitlement holders must not create, replace or delete books/notes for everyone.
+ * Enforced in the service as well as the router so direct callers cannot bypass it.
+ */
+const resolveRole = async (userOrId) => {
+  if (userOrId?.role) return userOrId.role;
+  const userId = userOrId?._id ?? userOrId;
+  if (!userId) return null;
+  const user = await User.findById(userId).select('role').lean();
+  return user?.role ?? null;
+};
+
+export const isLibraryAdmin = async (userOrId) => ADMIN_ROLES.includes(await resolveRole(userOrId));
+
+export const requireLibraryAdmin = async (userOrId) => {
+  if (!(await isLibraryAdmin(userOrId))) {
+    throw new AppError(403, 'FORBIDDEN', 'Only administrators can change the Library shelf.');
+  }
+};
+
+/** Notes created before moderation have no status; they count as published. */
+export const publishedNoteFilter = Object.freeze({
+  $or: [{ status: 'published' }, { status: { $exists: false } }, { status: null }],
+});
+export const noteStatus = (note) => note?.status ?? 'published';
+
 export const requireBook = async (bookId) => {
   const book = await Book.findOne({ _id: bookId, published: true }).lean();
   if (!book) throw new AppError(404, 'BOOK_NOT_FOUND', 'That book is not on the shelf.');
@@ -117,7 +146,10 @@ const toBookView = (book, bookmarked = false) => ({
   hasFile: Boolean(usableFileKey(book)),
   /** `all_students | paid`. Paid items cannot be shared publicly. */
   visibility: book.visibility ?? 'all_students',
+  bookType: book.bookType ?? 'textbook',
+  published: Boolean(book.published),
   priceMinor: book.priceMinor ?? 0,
+  access: accessForBook(book),
   updatedAt: book.updatedAt,
 });
 
@@ -137,8 +169,10 @@ const bookmarkedIds = async (userId, bookIds) => {
  * fixed client controls and are validated by the schema. `subject` is the course code (MTH101);
  * an unknown code matches nothing.
  */
-export const listBooks = async (userId, { q = '', page = 1, limit = DEFAULT_LIMIT, filter = 'all', level = null, semester = null, bookType = null, subject = null } = {}) => {
-  const where = { published: true };
+export const listBooks = async (userOrId, { q = '', page = 1, limit = DEFAULT_LIMIT, filter = 'all', level = null, semester = null, bookType = null, subject = null } = {}) => {
+  const userId = userOrId?._id ?? userOrId;
+  // Admins manage drafts from the same list endpoint; students see published only.
+  const where = ADMIN_ROLES.includes(userOrId?.role) ? {} : { published: true };
   if (level != null) where.level = level;
   if (semester) where.semester = semester;
   if (bookType) where.bookType = bookType;
@@ -173,8 +207,12 @@ export const listBooks = async (userId, { q = '', page = 1, limit = DEFAULT_LIMI
 };
 
 /** GET /api/library/books/:id */
-export const getBook = async (userId, bookId) => {
-  const book = await requireBook(bookId);
+export const getBook = async (userOrId, bookId) => {
+  const userId = userOrId?._id ?? userOrId;
+  const book = ADMIN_ROLES.includes(userOrId?.role)
+    ? await Book.findById(bookId).lean()
+    : await requireBook(bookId);
+  if (!book) throw new AppError(404, 'BOOK_NOT_FOUND', 'That book is not on the shelf.');
   const saved = await bookmarkedIds(userId, [book._id]);
   return toBookView(book, saved.has(String(book._id)));
 };
@@ -213,8 +251,9 @@ export const listReading = async (userId) => {
  * content answers with no blocks so the reader can say "not published yet".
  */
 export const getBookPages = async (user, bookId, page = 1) => {
-  await requireLibraryAccess(user);
   const book = await requireBook(bookId);
+  // Free slides read inline with an account; everything else keeps the pass gate.
+  if (accessForBook(book).read !== 'free') await requireLibraryAccess(user);
 
   const requested = Math.trunc(Number(page) || 1);
   const current = Math.min(Math.max(1, requested), book.pages);
@@ -281,8 +320,10 @@ const REUSE_MAX = 500;
  * been published yet, which is a different answer from "that book does not exist".
  */
 export const getBookDownload = async (user, bookId) => {
-  await requireLibraryAccess(user);
   const book = await requireBook(bookId);
+  if (libraryAccess().downloadRequiresPass || accessForBook(book).tier === 'paid') {
+    await requireLibraryAccess(user);
+  }
 
   const fileKey = usableFileKey(book);
   if (!fileKey) {
@@ -310,8 +351,8 @@ export const getBookDownload = async (user, bookId) => {
  * the file to render a single page anyway — and it never hands out the storage key.
  */
 export const getBookFile = async (user, bookId) => {
-  await requireLibraryAccess(user);
   const book = await requireBook(bookId);
+  if (accessForBook(book).read !== 'free') await requireLibraryAccess(user);
 
   const fileKey = usableFileKey(book);
   if (!fileKey) {
@@ -339,10 +380,11 @@ export const incrementBookmarkCount = async (bookId) => {
 };
 
 
-/** Create a new book with fileKey: null and placeholder pages.
- *  Library entitlement; administrators are exempt. */
-export const createBook = async (userId, { code, title, subtitle, color, level, semester, pages, priceMinor = 0, visibility = 'all_students', bookType = 'textbook', description = '' }) => {
-  await requireLibraryAccess(userId);
+/** Create a new book with fileKey: null and placeholder pages. Administrators only.
+ *  REST default stays published for the existing admin UI (no publish toggle yet);
+ *  the MCP draft tool passes published:false explicitly. */
+export const createBook = async (userId, { code, title, subtitle, color, level, semester, pages, priceMinor = 0, visibility = 'all_students', bookType = 'textbook', description = '', edition, author, year, topics, published = true }) => {
+  await requireLibraryAdmin(userId);
   const upperCode = (code || '').toUpperCase().trim();
   if (!upperCode) throw new AppError(400, 'INVALID_CODE', 'A code is required.');
   // A course code is shared by however many books the admin publishes for that course; uniqueness
@@ -356,17 +398,17 @@ export const createBook = async (userId, { code, title, subtitle, color, level, 
     semester: semester ?? 'first',
     pages: pages ?? 10,
     sizeBytes: 0,
-    edition: '',
-    author: 'TestFlow Editorial',
-    year: null,
-    topics: [],
+    edition: edition ?? '',
+    author: author ?? 'TestFlow Editorial',
+    year: year ?? null,
+    topics: topics ?? [],
     fileKey: null,
     bookType,
     priceMinor,
     visibility,
     description,
-    published: true,
-    publishedAt: new Date(),
+    published: Boolean(published),
+    publishedAt: published ? new Date() : null,
   });
   // Create placeholder pages
   const pageOps = [];
@@ -385,10 +427,10 @@ export const createBook = async (userId, { code, title, subtitle, color, level, 
 
 
 /** Update book metadata.
- *  Library entitlement; administrators are exempt. */
+ *  Administrators only. */
 export const updateBook = async (userId, bookId, updates) => {
-  await requireLibraryAccess(userId);
-  const allowed = ['title', 'subtitle', 'code', 'color', 'level', 'semester', 'priceMinor', 'visibility', 'bookType', 'description'];
+  await requireLibraryAdmin(userId);
+  const allowed = ['title', 'subtitle', 'code', 'color', 'level', 'semester', 'pages', 'priceMinor', 'visibility', 'bookType', 'description', 'edition', 'author', 'year', 'topics', 'published'];
   const filtered = Object.fromEntries(Object.entries(updates).filter(([k]) => allowed.includes(k)));
 
   // Course codes are shared across every book for a course, so a code change only needs to be
@@ -399,6 +441,8 @@ export const updateBook = async (userId, bookId, updates) => {
     filtered.code = upperCode;
   }
 
+  if (filtered.published === true) filtered.publishedAt = new Date();
+  if (filtered.published === false) filtered.publishedAt = null;
   const book = await Book.findByIdAndUpdate(bookId, { $set: filtered }, { new: true, runValidators: true }).lean();
   if (!book) throw new AppError(404, 'BOOK_NOT_FOUND', 'That book is not on the shelf.');
   return toBookView(book);
@@ -406,9 +450,9 @@ export const updateBook = async (userId, bookId, updates) => {
 
 
 /** Delete a book from the shelf.
- *  Library entitlement; administrators are exempt. */
+ *  Administrators only. */
 export const deleteBook = async (userId, bookId) => {
-  await requireLibraryAccess(userId);
+  await requireLibraryAdmin(userId);
   const book = await Book.findByIdAndDelete(bookId);
   if (!book) throw new AppError(404, 'BOOK_NOT_FOUND', 'That book is not on the shelf.');
   // Best-effort: remove placeholder pages
@@ -422,10 +466,10 @@ export const deleteBook = async (userId, bookId) => {
 /**
  * POST /api/library/books/:id/upload — upload a PDF for the book.
  *  Validates the file starts with `%PDF-`, stores it in the media store, and points the book at
- *  the stored key. Library entitlement; administrators are exempt.
+ *  the stored key. Administrators only.
  */
 export const uploadBookFile = async (userId, bookId, file) => {
-  await requireLibraryAccess(userId);
+  await requireLibraryAdmin(userId);
   const book = await Book.findById(bookId);
   if (!book) throw new AppError(404, 'BOOK_NOT_FOUND', 'That book is not on the shelf.');
   if (!file?.buffer?.length) throw new AppError(422, 'INVALID_UPLOAD', 'Send one PDF in the "file" field.');
@@ -488,16 +532,17 @@ export const uploadBookFile = async (userId, bookId, file) => {
 
   const fileName = fileNameFor(updated ?? book);
   const signed = presignGet(key, { expiresSec: 60 * 60, fileName, contentType: 'application/pdf' });
-  return { url: signed.url, fileName, key, sizeBytes: file.buffer.length, viewCount: updated?.viewCount ?? 1 };
+  return { url: signed.url, fileName, sizeBytes: file.buffer.length, viewCount: updated?.viewCount ?? 1, book: updated ? toBookView(updated) : null };
 };
 
 
 /**
- * A note as every response uses it: identity, where it sits in the shelf and how many images it
- * holds. Storage keys never leave the service — image access goes through `getNote`, which signs
- * short-lived URLs, so a link cannot be harvested from a list response and reused.
+ * A note as every response uses it: identity, where it sits in the shelf, its
+ * moderation status and how many images it holds. Storage keys and the
+ * uploader never leave the service. Image access goes through `getNote`,
+ * which signs short-lived URLs.
  */
-const toNoteView = (note) => ({
+export const toNoteView = (note) => ({
   id: String(note._id),
   title: note.title,
   description: note.description ?? '',
@@ -507,23 +552,43 @@ const toNoteView = (note) => ({
   semester: note.semester ?? 'first',
   imageCount: (note.images?.length ?? 0) + (note.imageKey ? 1 : 0),
   visibility: note.visibility ?? 'all_students',
+  status: noteStatus(note),
+  access: accessForNote(note),
   createdAt: note.createdAt,
+  updatedAt: note.updatedAt ?? note.createdAt,
 });
+
+const noteOwnerId = (note) => String(note?.uploadedBy?._id ?? note?.uploadedBy ?? '');
 
 /**
  * GET /api/library/notes
  *
- * The crowd-sourced half of the shelf: scanned handwriting, usually images, tagged by course and
- * level. `subject` takes the course code (`MTH201`), `level` the numeric class level. Paged like
- * the books list.
+ * Published `all_students` notes are free to view by default. Students only
+ * ever list published notes, plus their own submissions with `mine=true`
+ * (any status, so they can see a draft is awaiting review). Admins may
+ * filter by `status` for the moderation queue; no filter means every status.
  */
-export const listNotes = async (userId, { q = '', page = 1, limit = DEFAULT_LIMIT, subject, level = null, semester = null, visibility = 'all_students' } = {}) => {
-  await requireLibraryAccess(userId);
-  const where = { visibility };
+export const listNotes = async (userOrId, { q = '', page = 1, limit = DEFAULT_LIMIT, subject, level = null, semester = null, visibility = null, status = null, mine = false } = {}) => {
+  const userId = userOrId?._id ?? userOrId;
+  const admin = await isLibraryAdmin(userOrId);
+  const where = {};
+  if (mine && !admin) {
+    where.uploadedBy = userId;
+  } else if (admin) {
+    if (status && status !== 'all') {
+      where.$or = status === 'published' ? publishedNoteFilter.$or : [{ status }];
+    }
+    if (visibility) where.visibility = visibility;
+  } else {
+    Object.assign(where, publishedNoteFilter);
+    where.visibility = visibility ?? 'all_students';
+    if (where.visibility === 'paid' || !libraryAccess().notesFreeView) {
+      await requireLibraryAccess(userOrId);
+    }
+  }
   if (subject) {
     const code = String(subject).toUpperCase().trim();
     const doc = await Subject.findOne({ code }).select('_id').lean();
-    // An unknown course code matches nothing rather than everything.
     where.subject = doc?._id ?? { $in: [] };
   }
   if (level != null) where.level = Number(level);
@@ -532,7 +597,7 @@ export const listNotes = async (userId, { q = '', page = 1, limit = DEFAULT_LIMI
   const needle = String(q ?? '').trim();
   if (needle) {
     const rx = new RegExp(escapeRegExp(needle), 'i');
-    where.$or = [{ title: rx }, { description: rx }];
+    where.$and = [...(where.$and ?? []), { $or: [{ title: rx }, { description: rx }] }];
   }
 
   const safeLimit = Math.min(Math.max(1, Number(limit) || DEFAULT_LIMIT), MAX_LIMIT);
@@ -550,20 +615,25 @@ export const listNotes = async (userId, { q = '', page = 1, limit = DEFAULT_LIMI
 };
 
 /**
- * Create a note (library entitlement; administrators are exempt).
- *
- * The course anchors the note: images and level are mapped to it. `subjectCode` is required —
- * a note floating free of a course is noise on the shelf. Level defaults to the course's level,
- * then 100.
+ * Create a note. Admins publish immediately (or draft, if they ask).
+ * Students upload into moderation: status is forced to `draft` and
+ * visibility to `all_students`, whatever the client sent, until an admin
+ * publishes the note. Book writes stay admin-only; notes are the
+ * crowd-sourced half of the shelf.
  */
-export const createNote = async (userId, { subjectCode, title, description, level, semester, visibility = 'all_students' }) => {
-  await requireLibraryAccess(userId);
+export const createNote = async (userOrId, { subjectCode, title, description, level, semester, visibility = 'all_students', status } = {}) => {
+  const userId = userOrId?._id ?? userOrId;
+  const admin = await isLibraryAdmin(userOrId);
+  if (!admin && !libraryAccess().studentNoteUploads) {
+    throw new AppError(403, 'NOTE_UPLOADS_DISABLED', 'Student note uploads are not open right now.');
+  }
   const code = String(subjectCode ?? '').toUpperCase().trim();
   if (!code) throw new AppError(400, 'SUBJECT_REQUIRED', 'Pick the course this note belongs to.');
   const subjectDoc = await Subject.findOne({ code }).select('_id level').lean();
   if (!subjectDoc) throw new AppError(400, 'SUBJECT_NOT_FOUND', 'No course with that code exists.');
 
   const lvl = Number(level) || parseInt(String(subjectDoc.level ?? ''), 10) || 100;
+  const finalStatus = admin ? (status === 'draft' ? 'draft' : 'published') : 'draft';
   const note = await Note.create({
     subject: subjectDoc._id,
     title,
@@ -571,7 +641,9 @@ export const createNote = async (userId, { subjectCode, title, description, leve
     images: [],
     level: lvl,
     semester: semester ?? 'first',
-    visibility,
+    visibility: admin ? visibility : 'all_students',
+    status: finalStatus,
+    publishedAt: finalStatus === 'published' ? new Date() : null,
     uploadedBy: userId,
   });
   const full = await Note.findById(note._id).populate('subject', 'code title').lean();
@@ -579,18 +651,22 @@ export const createNote = async (userId, { subjectCode, title, description, leve
 };
 
 /**
- * Attach images to a note (library entitlement; administrators are exempt).
- *
- * Up to 10 images per note, in reading order. Each image is decoded, re-encoded to WebP and put
- * straight to the media store like every other image in the app — never held beyond this call.
+ * Attach images to a note. Admins may attach to any note. The owner may
+ * attach only while the note is still a draft/rejected, so a published note
+ * cannot be changed after moderation without going through review again.
  */
-export const uploadNoteImages = async (userId, noteId, files) => {
-  await requireLibraryAccess(userId);
+export const uploadNoteImages = async (userOrId, noteId, files) => {
+  const userId = userOrId?._id ?? userOrId;
   if (!Array.isArray(files) || files.length === 0) {
     throw new AppError(400, 'NO_FILES', 'Send one or more images in the "images" field.');
   }
   const note = await Note.findById(noteId);
   if (!note) throw new AppError(404, 'NOTE_NOT_FOUND', 'That note does not exist.');
+  const admin = await isLibraryAdmin(userOrId);
+  const owner = noteOwnerId(note) === String(userId);
+  if (!admin && !(owner && noteStatus(note) !== 'published')) {
+    throw new AppError(403, 'FORBIDDEN', 'You can only add images to your own unpublished note.');
+  }
   const existing = note.images?.length ?? 0;
   if (existing + files.length > 10) {
     throw new AppError(422, 'NOTE_TOO_MANY_IMAGES', `A note can hold 10 images; this one has ${existing}.`);
@@ -605,7 +681,6 @@ export const uploadNoteImages = async (userId, noteId, files) => {
       keys.push(key);
     }
   } catch (err) {
-    // Nothing half-stores: if one image fails, the ones before it are removed too.
     await Promise.all(keys.map((key) => deleteObject(key).catch(() => {})));
     throw err;
   }
@@ -617,39 +692,82 @@ export const uploadNoteImages = async (userId, noteId, files) => {
 };
 
 /**
- * Get a note by ID (library entitlement; administrators are exempt).
- *
- * Reading is the gated part, so this is where the images are signed: short-lived URLs, one per
- * page, and nothing stores them.
+ * Get a note by ID with short-lived image URLs. Published free notes need
+ * only an account; paid notes keep the pass gate. A draft/rejected note
+ * exists only for its owner and admins (404 for everyone else).
  */
-export const getNote = async (userId, noteId) => {
-  await requireLibraryAccess(userId);
+export const getNote = async (userOrId, noteId) => {
+  const userId = userOrId?._id ?? userOrId;
   const note = await Note.findById(noteId).populate('subject', 'code title').lean();
   if (!note) throw new AppError(404, 'NOTE_NOT_FOUND', 'That note does not exist.');
+  const admin = await isLibraryAdmin(userOrId);
+  const owner = noteOwnerId(note) === String(userId);
+  if (noteStatus(note) !== 'published' && !admin && !owner) {
+    throw new AppError(404, 'NOTE_NOT_FOUND', 'That note does not exist.');
+  }
+  if (!admin && !owner && accessForNote(note).read !== 'free') {
+    await requireLibraryAccess(userOrId);
+  }
   const imageUrls = (note.images ?? []).map(
     (key) => presignGet(key, { expiresSec: 60 * 60 }).url,
   );
-  // Notes saved before multi-image existed carry a single legacy key; sign that too when set.
   if (note.imageKey) imageUrls.push(presignGet(note.imageKey, { expiresSec: 60 * 60 }).url);
   return { ...toNoteView(note), imageUrls };
 };
 
-/** Remove a note and its images from the media store (library entitlement; administrators are exempt). */
-export const deleteNote = async (userId, noteId) => {
-  await requireLibraryAccess(userId);
+/** Admin moderation: publish, return to draft, or reject a note. */
+export const setNoteStatus = async (userOrId, noteId, status) => {
+  await requireLibraryAdmin(userOrId);
+  if (!['draft', 'published', 'rejected'].includes(status)) {
+    throw new AppError(422, 'INVALID_STATUS', 'Status must be draft, published or rejected.');
+  }
+  const note = await Note.findByIdAndUpdate(
+    noteId,
+    {
+      $set: {
+        status,
+        reviewedBy: userOrId?._id ?? userOrId,
+        reviewedAt: new Date(),
+        publishedAt: status === 'published' ? new Date() : null,
+      },
+      // A rejected/draft note must not keep a live public share link.
+      ...(status !== 'published' ? { $unset: { shareToken: '' } } : {}),
+    },
+    { new: true, runValidators: true },
+  ).populate('subject', 'code title').lean();
+  if (!note) throw new AppError(404, 'NOTE_NOT_FOUND', 'That note does not exist.');
+  return toNoteView(note);
+};
+
+/** Remove a note and its images. Admins any note; owners their unpublished note. */
+export const deleteNote = async (userOrId, noteId) => {
+  const userId = userOrId?._id ?? userOrId;
   const note = await Note.findById(noteId);
   if (!note) throw new AppError(404, 'NOTE_NOT_FOUND', 'That note does not exist.');
+  const admin = await isLibraryAdmin(userOrId);
+  const owner = noteOwnerId(note) === String(userId);
+  if (!admin && !(owner && noteStatus(note) !== 'published')) {
+    throw new AppError(403, 'FORBIDDEN', 'Only administrators can remove a published note.');
+  }
   const keys = [...(note.images ?? []), ...(note.imageKey ? [note.imageKey] : [])];
   await Note.deleteOne({ _id: note._id });
   await Promise.all(keys.map((key) => deleteObject(key).catch(() => {})));
   return { id: String(note._id), deleted: true };
 };
 
-/** Download the first image of a note. */
-export const downloadNote = async (userId, noteId) => {
-  await requireLibraryAccess(userId);
+/** Download the first image of a note. Viewing may be free; download keeps its gate. */
+export const downloadNote = async (userOrId, noteId) => {
+  const userId = userOrId?._id ?? userOrId;
   const note = await Note.findById(noteId);
   if (!note) throw new AppError(404, 'NOTE_NOT_FOUND', 'That note does not exist.');
+  const admin = await isLibraryAdmin(userOrId);
+  const owner = noteOwnerId(note) === String(userId);
+  if (noteStatus(note) !== 'published' && !admin && !owner) {
+    throw new AppError(404, 'NOTE_NOT_FOUND', 'That note does not exist.');
+  }
+  if (!admin && !owner && (libraryAccess().downloadRequiresPass || accessForNote(note).tier === 'paid')) {
+    await requireLibraryAccess(userOrId);
+  }
   const key = note.images?.[0] ?? note.imageKey;
   if (!key) throw new AppError(404, 'NOTE_NO_IMAGE', 'This note has no image attached.');
   const fileName = safeFileName(note.title, 'png');
@@ -658,5 +776,5 @@ export const downloadNote = async (userId, noteId) => {
     fileName,
     contentType: 'image/png',
   });
-  return { url: signed.url, fileName, key: signed.key };
+  return { url: signed.url, fileName };
 };

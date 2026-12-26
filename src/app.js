@@ -11,6 +11,8 @@ import routes from './routes/index.js';
 import shareRoutes from './routes/share.routes.js';
 import libraryShareRoutes from './routes/libraryShare.routes.js';
 import notificationRoutes from './routes/notification.routes.js';
+import mcpRouter from './mcp/router.js';
+import { getSitemap } from './controllers/publicLibrary.controller.js';
 import { notFound, errorHandler } from './middleware/error.js';
 import { csrfProtect } from './middleware/csrf.js';
 import { isAllowedOrigin } from './utils/origins.js';
@@ -35,7 +37,7 @@ app.use(
     },
     credentials: true,
     methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'X-CSRF-Token', 'Idempotency-Key', 'X-Tenant-Host', 'X-Device-Fp'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'X-CSRF-Token', 'Idempotency-Key', 'X-Tenant-Host', 'X-Device-Fp', 'MCP-Protocol-Version', 'Mcp-Session-Id'],
   }),
 );
 
@@ -88,6 +90,13 @@ app.use('/s', libraryShareRoutes);
  * read) carries csrfProtect itself, and the session cookie remains the real credential.
  * -------------------------------------------------------------------------- */
 app.use('/notifications', csrfProtect, notificationRoutes);
+
+// Admin MCP: bearer-token JSON-RPC, outside /api CSRF (no cookie auth).
+app.use('/mcp', mcpRouter);
+
+// Dynamic sitemap on the API host too; the frontend rewrites its /sitemap.xml
+// to /api/public/sitemap.xml (same handler).
+app.get('/sitemap.xml', getSitemap);
 
 app.use('/api', csrfProtect, routes);
 
