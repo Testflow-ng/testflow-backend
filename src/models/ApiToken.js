@@ -8,6 +8,16 @@ export const API_TOKEN_SCOPES = Object.freeze([
   'reports:read', 'audit:read',
 ]);
 
+/** Publish/write scopes: only a super admin may grant these. */
+export const ELEVATED_API_TOKEN_SCOPES = Object.freeze([
+  'subjects:write', 'library:publish', 'questions:publish', 'reviews:write',
+]);
+
+/** Read + draft scopes a normal admin may grant their own token. */
+export const ADMIN_API_TOKEN_SCOPES = Object.freeze(
+  API_TOKEN_SCOPES.filter((scope) => !ELEVATED_API_TOKEN_SCOPES.includes(scope)),
+);
+
 /**
  * Scoped service token for the admin MCP. Plaintext is shown once at creation;
  * only its SHA-256 hash and a short lookup prefix are stored.

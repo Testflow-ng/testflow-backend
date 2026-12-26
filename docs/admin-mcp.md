@@ -4,8 +4,10 @@ Stateless Streamable HTTP MCP endpoint for the TestFlow manager agent.
 
 - Endpoint: `POST /mcp` (production: `https://api.testflow.com.ng/mcp`)
 - Auth: `Authorization: Bearer tf_mcp_...` on every request
-- Tokens: super admin creates via `POST /api/admin/api-tokens`, lists via
-  `GET /api/admin/api-tokens`, revokes via `DELETE /api/admin/api-tokens/:id`.
+- Tokens: any admin creates/lists/revokes their own read + draft token via
+  `POST/GET/DELETE /api/admin/api-tokens`. Publish/write scopes
+  (`library:publish`, `questions:publish`, `subjects:write`, `reviews:write`)
+  remain super-admin only, enforced server-side.
   Plaintext is shown once; only a SHA-256 hash is stored.
 - Scopes decide which tools a token can see and call. Draft scopes cannot publish.
 - Write tools require `idempotencyKey` and are recorded in `AdminAction`.
