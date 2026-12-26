@@ -1,9 +1,10 @@
 import { Router } from 'express';
 import * as library from '../controllers/library.controller.js';
 import { authenticate } from '../middleware/authenticate.js';
+import { authorize } from '../middleware/authorize.js';
 import { validate } from '../middleware/validate.js';
 import { sharedRateLimit } from '../middleware/rateLimit.js';
-import { bookIdSchema, bookPagesSchema, bookProgressSchema, listBooksSchema, listNotesSchema, noteIdSchema, createNoteSchema } from '../validators/library.schema.js';
+import { bookIdSchema, bookPagesSchema, createBookSchema, updateBookSchema, bookProgressSchema, listBooksSchema, listNotesSchema, noteIdSchema, createNoteSchema, noteStatusSchema } from '../validators/library.schema.js';
 import { singleBookFile, noteImages } from '../middleware/uploadImage.js';
 
 /**
@@ -37,22 +38,22 @@ router.get('/books/:id/file', validate(bookIdSchema), library.getBookFile);
 router.get('/books/:id/share', validate(bookIdSchema), library.getBookShare);
 
 /** POST /api/library/books — create a new book (title, code, etc.) with fileKey: null and placeholder pages.
- *  Library entitlement; administrators are exempt. */
-router.post('/books', library.createBook);
+ *  Administrators only. */
+router.post('/books', authorize('admin'), validate(createBookSchema), library.createBook);
 
 /** PUT /api/library/books/:id — update book metadata (title, code, price, visibility, bookType).
- *  Library entitlement; administrators are exempt. */
-router.put('/books/:id', validate(bookIdSchema), library.updateBook);
+ *  Administrators only. */
+router.put('/books/:id', authorize('admin'), validate(updateBookSchema), library.updateBook);
 
 /** DELETE /api/library/books/:id — remove a book from the shelf.
- *  Library entitlement; administrators are exempt. */
-router.delete('/books/:id', validate(bookIdSchema), library.deleteBook);
+ *  Administrators only. */
+router.delete('/books/:id', authorize('admin'), validate(bookIdSchema), library.deleteBook);
 
 /* ------------------------------------------------------------- file upload */
 
 /** POST /api/library/books/:id/upload — upload a PDF for the book.
  *  Validates the file starts with `%PDF-`, stores to R2, creates placeholder pages.
- *  Library entitlement; administrators are exempt. */
+ *  Administrators only. */
 const uploadLimiter = sharedRateLimit({
   name: 'library-upload',
   windowMs: 60 * 60 * 1000,
@@ -61,6 +62,7 @@ const uploadLimiter = sharedRateLimit({
 });
 router.post(
   '/books/:id/upload',
+  authorize('admin'),
   uploadLimiter,
   singleBookFile(),
   validate(bookIdSchema),
@@ -71,15 +73,21 @@ router.post(
 /* ------------------------------------------------------------- notes */
 
 /** GET /api/library/notes — paged notes, filterable by course (`subject`), level and semester.
- *  Library entitlement; administrators are exempt. */
+ *  Published notes are free to view by default; paid notes keep the pass gate. */
 router.get('/notes', validate(listNotesSchema), library.listNotes);
 
 /** POST /api/library/notes — create a note; images are attached next, against the new id.
- *  Library entitlement; administrators are exempt. */
-router.post('/notes', validate(createNoteSchema), library.createNote);
+ *  Admins publish; student uploads land as moderated drafts (service-enforced). */
+const noteCreateLimiter = sharedRateLimit({
+  name: 'library-note-create',
+  windowMs: 60 * 60 * 1000,
+  max: 10,
+  key: (req) => `${req.user?._id ?? req.ip}`,
+});
+router.post('/notes', noteCreateLimiter, validate(createNoteSchema), library.createNote);
 
 /** POST /api/library/notes/:id/images — attach up to 10 images (2 MB each) to a note.
- *  Library entitlement; administrators are exempt. */
+ *  Admins any note; owners only their unpublished note (service-enforced). */
 const noteImagesLimiter = sharedRateLimit({
   name: 'library-note-images',
   windowMs: 60 * 60 * 1000,
@@ -89,8 +97,11 @@ const noteImagesLimiter = sharedRateLimit({
 router.post('/notes/:id/images', noteImagesLimiter, noteImages(), validate(noteIdSchema), library.uploadNoteImages);
 
 /** DELETE /api/library/notes/:id — remove a note and its images from the media store.
- *  Library entitlement; administrators are exempt. */
+ *  Admins any note; owners only their unpublished note (service-enforced). */
 router.delete('/notes/:id', validate(noteIdSchema), library.deleteNote);
+
+/** PATCH /api/library/notes/:id/status — admin moderation: publish, draft or reject. */
+router.patch('/notes/:id/status', authorize('admin'), validate(noteStatusSchema), library.setNoteStatus);
 
 /** GET /api/library/notes/:id — note detail with short-lived URLs for its images */
 router.get('/notes/:id', validate(noteIdSchema), library.getNote);
@@ -99,6 +110,6 @@ router.get('/notes/:id', validate(noteIdSchema), library.getNote);
 router.get('/notes/:id/share', validate(noteIdSchema), library.getNoteShare);
 
 /** GET /api/library/notes/:id/download — download note image */
-router.get('/notes/:id/download', library.downloadNote);
+router.get('/notes/:id/download', validate(noteIdSchema), library.downloadNote);
 
 export default router;

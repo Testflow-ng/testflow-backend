@@ -13,6 +13,7 @@ import {
   orgExamQuestionsSchema,
   orgExamResultsSchema,
   orgAttemptParamSchema,
+  orgRetakeGrantSchema,
   orgQuestionListSchema,
   orgQuestionCreateSchema,
   orgQuestionUpdateSchema,
@@ -109,6 +110,7 @@ router.get('/organizations/:organizationId/exams/:examId/live', authenticate, va
 router.get('/organizations/:organizationId/attempts/:attemptId', authenticate, validate(orgAttemptParamSchema), staff, org.getAttempt);
 router.post('/organizations/:organizationId/exams/:examId/publish', authenticate, validate(orgExamParamSchema), staff, org.publishExam);
 router.post('/organizations/:organizationId/exams/:examId/unpublish', authenticate, validate(orgExamParamSchema), staff, org.unpublishExam);
+router.post('/organizations/:organizationId/exams/:examId/retake-grants', authenticate, validate(orgRetakeGrantSchema), staff, org.grantRetake);
 
 /* --- questions --- */
 

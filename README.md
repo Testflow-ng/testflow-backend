@@ -39,7 +39,12 @@ JWT_ACCESS_SECRET=replace-with-a-unique-secret-of-at-least-32-characters
 JWT_REFRESH_SECRET=replace-with-a-different-secret-of-at-least-32-characters
 ```
 
-SMTP variables are optional in development; verification and reset emails are logged if SMTP is not configured.
+Email uses Resend (HTTPS API) in production; SMTP is a local fallback only and
+does not work on Render free web services. With no provider configured, mail is
+logged in development and sends fail loudly in production. Domain verification
+(SPF/DKIM/DMARC), Render environment variables and the super-admin email
+diagnostics endpoints are documented in
+[docs/email-setup.md](docs/email-setup.md).
 
 ## Useful commands
 
@@ -117,3 +122,18 @@ Integration suites exercise real MongoDB flows including: identity/auth, organiz
 - **Book purchase:** `POST /api/v1/public/library/books/:id/checkout` — Paystack payment, idempotent re-checks
 - **Consoles:** PDF storage against storage-Mb quota, replacement removes old file from R2, `fileKey` never leaks
 - **Seed:** `npm run seed` now runs `seedLibrary()` automatically
+
+## Library access, public course pages and CI
+
+Library access policy (slides/notes free to read, downloads pass-gated,
+student notes moderated as drafts, book writes admin-only) and the public
+course shelf API (`GET /api/public/library/courses/:slug`, OG HTML/image,
+dynamic sitemap, material-request demand capture) are documented in
+[docs/public-course-pages.md](docs/public-course-pages.md). Flags live in
+`.env.example` (`LIBRARY_*`, `PUBLIC_SITE_URL`).
+
+CI (`.github/workflows/ci.yml`) runs unit tests, lint, a PolinRider payload
+grep, a grep-based secret scan and integration tests against a MongoDB
+service, installing with `npm ci --ignore-scripts`. See
+[docs/polinrider-checklist.md](docs/polinrider-checklist.md) and
+[docs/backup-restore-drill.md](docs/backup-restore-drill.md).

@@ -1,5 +1,6 @@
 import dotenv from 'dotenv';
 import { z } from 'zod';
+import { assessEmailConfig, parseEmailFrom } from './emailConfig.js';
 
 dotenv.config();
 
@@ -24,7 +25,15 @@ const schema = z.object({
   SMTP_PASS: z.string().optional(),
   // Where the web app's /brand/ images are served for emails; falls back to CLIENT_URL.
   EMAIL_ASSET_URL: z.preprocess((v) => (v === '' ? undefined : (typeof v === 'string' ? v.replace(/\/+$/, '') : v)), z.string().url().optional()),
-  EMAIL_FROM: z.preprocess((val) => (val === '' ? undefined : val), z.string().optional()),
+  // Sender line, e.g. Testflow <hello@testflow.com.ng>. Must parse; the domain must be
+  // verified in Resend or every send is rejected (see docs/email-setup.md).
+  EMAIL_FROM: z.preprocess(
+    (val) => (val === '' ? undefined : val),
+    z
+      .string()
+      .refine((val) => parseEmailFrom(val) !== null, 'Expected "Name <user@domain>" or "user@domain"')
+      .optional(),
+  ),
   RESEND_API_KEY: z.preprocess((val) => (val === '' ? undefined : val), z.string().optional()),
 
   GOOGLE_SAFE_BROWSING_KEY: z.string().optional(),
@@ -77,6 +86,15 @@ const schema = z.object({
   R2_SECRET_ACCESS_KEY: z.string().optional(),
   R2_BUCKET: z.string().optional(),
   R2_PUBLIC_URL: z.preprocess((v) => (v === '' ? undefined : v), z.string().url().optional()),
+
+  // --- Library access + public course pages (see src/config/libraryAccess.js) ---
+  // Canonical public site origin for course-page/sitemap/OG URLs. Falls back to CLIENT_URL.
+  PUBLIC_SITE_URL: z.preprocess((v) => (v === '' ? undefined : (typeof v === 'string' ? v.replace(/\/+$/, '') : v)), z.string().url().optional()),
+  LIBRARY_SLIDES_FREE_READ: z.enum(['true', 'false']).default('true'),
+  LIBRARY_NOTES_FREE_VIEW: z.enum(['true', 'false']).default('true'),
+  LIBRARY_STUDENT_NOTE_UPLOADS: z.enum(['true', 'false']).default('true'),
+  LIBRARY_DOWNLOAD_REQUIRES_PASS: z.enum(['true', 'false']).default('true'),
+  LIBRARY_PUBLIC_COURSE_PAGES: z.enum(['true', 'false']).default('true'),
 });
 
 const parsed = schema.safeParse(process.env);
@@ -112,8 +130,19 @@ if (JWT_ACCESS_SECRET === JWT_REFRESH_SECRET) {
   process.exit(1);
 }
 
+// Email misconfiguration must be loud at boot, not discovered when a student
+// cannot reset their password. It does not stop the process: the API serving
+// exams is worth more than failing closed over mail, and sends themselves
+// throw in production when no provider is configured (email.service.js).
+if (env.NODE_ENV !== 'test') {
+  const email = assessEmailConfig(env);
+  for (const error of email.errors) console.error(`[email] CONFIG ERROR: ${error}`);
+  for (const warning of email.warnings) console.warn(`[email] CONFIG WARNING: ${warning}`);
+}
+
 export const config = Object.freeze({
   ...env,
+  PUBLIC_SITE_URL: env.PUBLIC_SITE_URL ?? env.CLIENT_URL,
   JWT_ACCESS_SECRET,
   JWT_REFRESH_SECRET,
   isProduction,

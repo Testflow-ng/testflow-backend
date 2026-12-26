@@ -60,7 +60,7 @@ export const downloadExamResults = asyncHandler(async (req, res) => {
   res.set('Content-Type', 'text/csv; charset=utf-8');
   res.set('Content-Disposition', `attachment; filename="exam-${req.params.examId}-results.csv"`);
   res.set('Cache-Control', 'no-store');
-  res.write('student,email,scorePercent,correct,total,timeMinutes,submittedAt,status\r\n');
+  res.write('student,email,scorePercent,correct,total,timeMinutes,submittedAt,status,focusLossCount,autoSubmittedReason\r\n');
   await content.forEachExamResultRow(req.org._id, req.params.examId, (row) => {
     res.write(
       [
@@ -72,6 +72,8 @@ export const downloadExamResults = asyncHandler(async (req, res) => {
         row.timeMinutes,
         row.submittedAt ? new Date(row.submittedAt).toISOString() : '',
         row.status,
+        row.focusLossCount,
+        row.autoSubmittedReason,
       ]
         .map(csvCell)
         .join(',') + '\r\n',
@@ -98,6 +100,13 @@ export const publishExam = asyncHandler(async (req, res) => {
 
 export const unpublishExam = asyncHandler(async (req, res) => {
   res.json({ exam: await content.setExamPublished(req.org, req.params.examId, false) });
+});
+
+/** POST .../exams/:examId/retake-grants — one extra sitting for one student. */
+export const grantRetake = asyncHandler(async (req, res) => {
+  const grant = await content.grantRetake(req.org._id, req.params.examId, req.body, req.user._id);
+  await recordAction({ actorId: req.user._id, action: 'ORG_RETAKE_GRANT', targetId: req.org._id, targetType: 'Organization', metadata: { examId: req.params.examId, studentId: grant.studentId, grantId: grant.id }, req });
+  res.status(201).json({ grant });
 });
 
 /* -------------------------------------------------------------- questions */

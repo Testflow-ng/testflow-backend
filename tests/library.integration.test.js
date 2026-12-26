@@ -504,7 +504,7 @@ describe('Library shelf, reader, download and the Student Pass gate (integration
     const admin = await account('admin');
     const code = `PUB${uniq().toUpperCase().slice(0, 5)}`;
     const created = await admin.c.call('POST', '/library/books', {
-      body: { code, title: 'Admin published book', level: 100, semester: 'first', bookType: 'textbook', priceMinor: 0, visibility: 'all_students' },
+      body: { code, title: 'Admin published book', level: 100, semester: 'first', bookType: 'textbook', priceMinor: 0, visibility: 'all_students', published: true },
     });
     assert.equal(created.status, 200, JSON.stringify(created.json));
     assert.equal(created.json.code, code);
@@ -561,7 +561,7 @@ describe('Library shelf, reader, download and the Student Pass gate (integration
 
     const admin = await account('admin');
     const code = `SHR${uniq().toUpperCase().slice(0, 4)}`;
-    const created = await admin.c.call('POST', '/library/books', { body: { code, title: 'Share Target' } });
+    const created = await admin.c.call('POST', '/library/books', { body: { code, title: 'Share Target', published: true } });
     assert.equal(created.status, 200, JSON.stringify(created.json));
     const bookId = created.json.id;
 
@@ -586,7 +586,6 @@ describe('Library shelf, reader, download and the Student Pass gate (integration
     assert.equal(minted.status, 200, JSON.stringify(minted.json));
     const { shareUrl } = minted.json;
     assert.match(shareUrl, /\/s\/book\//);
-    const token = shareUrl.split('/s/book/')[1];
 
     // A student without a pass cannot mint one (they cannot read the book either).
     const student = await account('student');
@@ -700,7 +699,7 @@ describe('Library shelf, reader, download and the Student Pass gate (integration
 
     // A paid book cannot be shared at all.
     const code = `PD${uniq().toUpperCase().slice(0, 4)}`;
-    const paidBook = await admin.c.call('POST', '/library/books', { body: { code, title: 'Paid Target', visibility: 'paid', priceMinor: 50000 } });
+    const paidBook = await admin.c.call('POST', '/library/books', { body: { code, title: 'Paid Target', visibility: 'paid', priceMinor: 50000, published: true } });
     assert.equal(paidBook.status, 200, JSON.stringify(paidBook.json));
     const refusedBook = await admin.c.call('GET', `/library/books/${paidBook.json.id}/share`);
     assert.equal(refusedBook.status, 403);
@@ -708,7 +707,7 @@ describe('Library shelf, reader, download and the Student Pass gate (integration
 
     // A free book shared, then flipped to paid: the public link dies.
     const flipCode = `FR${uniq().toUpperCase().slice(0, 4)}`;
-    const flipBook = await admin.c.call('POST', '/library/books', { body: { code: flipCode, title: 'Flip Target' } });
+    const flipBook = await admin.c.call('POST', '/library/books', { body: { code: flipCode, title: 'Flip Target', published: true } });
     const minted = await admin.c.call('GET', `/library/books/${flipBook.json.id}/share`);
     assert.equal(minted.status, 200, JSON.stringify(minted.json));
     const flipped = await admin.c.call('PUT', `/library/books/${flipBook.json.id}`, { body: { visibility: 'paid' } });
@@ -769,10 +768,11 @@ describe('Library shelf, reader, download and the Student Pass gate (integration
     const json = text ? JSON.parse(text) : null;
     assert.equal(res.status, 200, JSON.stringify(json));
     assert.ok(json.url, 'the upload signs a file url');
-    assert.ok(json.key, 'the upload reports the stored key');
+    assert.equal(json.key, undefined, 'the upload never reports the stored key');
 
-    // The uploaded bytes were stored under the reported key, exactly as received.
-    const object = stored.get(json.key);
+    const { Book: BookModel0 } = await import('../src/models/Book.js');
+    const storedKey = (await BookModel0.findById(bookId).lean()).fileKey;
+    const object = stored.get(storedKey);
     assert.ok(object, 'the uploaded PDF was stored in the media store');
     assert.equal(object.contentType, 'application/pdf');
     assert.ok(Buffer.from(object.body).subarray(0, 5).equals(Buffer.from('%PDF-')), 'the stored object is the PDF, not a signature stub');
@@ -780,19 +780,56 @@ describe('Library shelf, reader, download and the Student Pass gate (integration
     // The book now points at the stored object and carries its size, so the download signs a real key.
     const { Book: BookModel } = await import('../src/models/Book.js');
     const updated = await BookModel.findById(bookId).lean();
-    assert.equal(updated.fileKey, json.key);
+    assert.equal(updated.fileKey, storedKey);
     assert.equal(updated.sizeBytes, pdf.length);
 
     await admin.c.call('DELETE', `/library/books/${bookId}`);
     setR2ForTests(null);
   });
 
-  it('still refuses shelf writes to a student without a pass', async () => {
-    const student = await account();
+  it('refuses shelf writes to students, pass or no pass', async () => {
     const code = `STU${uniq().toUpperCase().slice(0, 5)}`;
+    const student = await account();
     const created = await student.c.call('POST', '/library/books', { body: { code, title: 'Not allowed' } });
-    assert.equal(created.status, 402, JSON.stringify(created.json));
-    assert.equal(created.json.error.code, 'PLAN_REQUIRED');
+    assert.equal(created.status, 403, JSON.stringify(created.json));
+
+    // A live Student Pass buys reading, never publishing.
+    const passStudent = await withPass();
+    const passCreate = await passStudent.c.call('POST', '/library/books', { body: { code, title: 'Pass holder attempt' } });
+    assert.equal(passCreate.status, 403, JSON.stringify(passCreate.json));
+    assert.equal((await passStudent.c.call('PUT', `/library/books/${books.one._id}`, { body: { title: 'Hijacked' } })).status, 403);
+    assert.equal((await passStudent.c.call('DELETE', `/library/books/${books.one._id}`)).status, 403);
+    // Student notes are allowed only as moderated drafts, never published directly.
+    const { Subject } = await import('../src/models/Subject.js');
+    await Subject.updateOne(
+      { code: 'LIB101' },
+      { $setOnInsert: { code: 'LIB101', title: 'Library Studies', level: '100' } },
+      { upsert: true },
+    );
+    const studentNote = await passStudent.c.call('POST', '/library/notes', {
+      body: { subjectCode: 'LIB101', title: 'Student note', status: 'published', visibility: 'paid' },
+    });
+    assert.equal(studentNote.status, 201, JSON.stringify(studentNote.json));
+    assert.equal(studentNote.json.status, 'draft');
+    assert.equal(studentNote.json.visibility, 'all_students');
+    const adminCleanup = await account('admin');
+    await adminCleanup.c.call('DELETE', `/library/notes/${studentNote.json.id}`);
+    const after = await m.Book.findById(books.one._id).lean();
+    assert.equal(after.title, 'Sample Library Book One', 'the shelf is unchanged');
+  });
+
+  it('supports admin draft books until published', async () => {
+    const admin = await account('admin');
+    const code = `DRF${uniq().toUpperCase().slice(0, 5)}`;
+    const created = await admin.c.call('POST', '/library/books', { body: { code, title: 'Draft book', published: false } });
+    assert.equal(created.status, 200, JSON.stringify(created.json));
+    assert.equal(created.json.published, false);
+    const student = await account();
+    const shelf = await student.c.call('GET', `/library/books?subject=${code}`);
+    assert.equal(shelf.json.total, 0, 'draft stays off the shelf');
+    const published = await admin.c.call('PUT', `/library/books/${created.json.id}`, { body: { published: true } });
+    assert.equal(published.json.published, true);
+    await admin.c.call('DELETE', `/library/books/${created.json.id}`);
   });
 
   it('lets an administrator publish a note with images, mapped to course and level', async () => {
@@ -856,9 +893,11 @@ describe('Library shelf, reader, download and the Student Pass gate (integration
     const wrongLevel = await admin.c.call('GET', `/library/notes?subject=${code}&level=200`);
     assert.equal(wrongLevel.json.total, 0);
 
-    // A free student is refused the same content the books gate protects.
+    // Published notes are free to view; the pass gate is on downloads.
     const student = await account();
-    assert.equal((await student.c.call('GET', `/library/notes?subject=${code}`)).status, 402);
+    const freeList = await student.c.call('GET', `/library/notes?subject=${code}`);
+    assert.equal(freeList.status, 200, JSON.stringify(freeList.json));
+    assert.equal(freeList.json.total, 1);
     const passHolder = await withPass('student', 30);
     assert.equal((await passHolder.c.call('GET', `/library/notes?subject=${code}`)).status, 200);
 

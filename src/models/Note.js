@@ -59,6 +59,21 @@ const noteSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
     },
+    /**
+     * Moderation status. Existing notes predate this field, so the default is
+     * `published` and read queries also treat a missing status as published.
+     * New student uploads are created as `draft` by the service; only an
+     * admin can move a note to `published`/`rejected`.
+     */
+    status: {
+      type: String,
+      enum: ['draft', 'published', 'rejected'],
+      default: 'published',
+      index: true,
+    },
+    reviewedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    reviewedAt: { type: Date },
+    publishedAt: { type: Date },
     /** Visibility: all students or paid only */
     visibility: {
       type: String,
@@ -82,6 +97,8 @@ const noteSchema = new mongoose.Schema(
 
 // Indexes for fast subject + visibility lookups
 noteSchema.index({ subject: 1, visibility: 1 });
+noteSchema.index({ status: 1, createdAt: -1 });
+noteSchema.index({ uploadedBy: 1, status: 1 });
 noteSchema.index({ subject: 1, createdAt: -1 });
 noteSchema.index({ level: 1, semester: 1 });
 noteSchema.index({ shareToken: 1 }, { unique: true, sparse: true });

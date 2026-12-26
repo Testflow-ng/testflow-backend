@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-import { createRequire } from 'module';
-const require = createRequire(import.meta.url);
 import mongoose from 'mongoose';
 
 const uri = process.env.MONGODB_URI_TEST;

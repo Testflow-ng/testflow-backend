@@ -2,6 +2,8 @@ import { OrgAttempt } from '../models/OrgAttempt.js';
 import { OrgExam } from '../models/OrgExam.js';
 import { OrgPayment } from '../models/OrgPayment.js';
 import { OrgQuestion } from '../models/OrgQuestion.js';
+import { OrgRetakeGrant } from '../models/OrgRetakeGrant.js';
+import { effectiveAttemptsAllowed, evaluateFocusLoss, normalizeIntegrity } from '../config/examIntegrity.js';
 import { AppError } from '../utils/AppError.js';
 import { shuffle } from '../utils/shuffle.js';
 import { entitlementsFor, requireWritableSubscription } from './entitlements.js';
@@ -18,6 +20,11 @@ import { assertFeature } from './orgContent.service.js';
  * What a student may see afterwards is decided by the exam's `showCorrections` setting, read at
  * request time; `hidden` never returns a score, in the submit response as well as in the result
  * endpoints.
+ *
+ * Integrity settings are snapshotted onto the attempt at start, like the marking rules, so the
+ * rules a paper is sat under cannot change mid-sitting. They are opt-in per exam and not
+ * plan-gated. A focus-loss auto-submit keeps the ordinary `submitted` status and records
+ * `autoSubmittedReason: 'focus_loss'`, so result counts never need a second status.
  */
 
 const LIVE_LATE_JOIN_MS = 10 * 60 * 1000;
@@ -177,9 +184,30 @@ const markAttempt = (attempt, submittedAt = new Date()) => {
   return attempt;
 };
 
+/**
+ * Mark and close a paper exactly once. The write only lands while the paper
+ * is still `in_progress`, so a submit, a timeout and a focus-loss
+ * auto-submit racing each other cannot overwrite one another's result (or
+ * clear the auto-submit reason); the loser reads back the winner's paper.
+ */
 const finalize = async (attempt, submittedAt = new Date()) => {
   markAttempt(attempt, submittedAt);
-  await attempt.save();
+  const { matchedCount } = await OrgAttempt.updateOne(
+    { _id: attempt._id, status: 'in_progress' },
+    {
+      $set: {
+        answers: attempt.answers,
+        correctCount: attempt.correctCount,
+        total: attempt.total,
+        scorePercent: attempt.scorePercent,
+        status: attempt.status,
+        submittedAt: attempt.submittedAt,
+        timeMinutes: attempt.timeMinutes,
+        ...(attempt.autoSubmittedReason ? { autoSubmittedReason: attempt.autoSubmittedReason } : {}),
+      },
+    },
+  );
+  if (!matchedCount) return OrgAttempt.findById(attempt._id);
   return attempt;
 };
 
@@ -192,6 +220,9 @@ const toSittingView = (attempt) => ({
   endsAt: attempt.endsAt,
   remainingSeconds: remainingSeconds(attempt),
   totalQuestions: (attempt.questions ?? []).length,
+  // The rules this paper is sat under, so the page can enforce copy/focus behaviour.
+  integrity: normalizeIntegrity(attempt.integrity),
+  focusLossCount: attempt.focusLossCount ?? 0,
   questions: (attempt.questions ?? []).map((question, index) => ({
     id: String(question.question),
     index,
@@ -249,6 +280,10 @@ const toStudentResult = (attempt, exam) => {
     examTitle: attempt.examTitle,
     status: attempt.status,
     submittedAt: attempt.submittedAt,
+    // The student's own conduct record: shown even when the score is hidden,
+    // because it is what explains an auto-submitted paper.
+    focusLossCount: attempt.focusLossCount ?? 0,
+    autoSubmittedReason: attempt.autoSubmittedReason ?? null,
   };
   if ((exam?.showCorrections ?? 'now') === 'hidden') return { ...base, hidden: true };
 
@@ -272,6 +307,10 @@ const toStudentResultRow = (attempt, exam) => {
     examTitle: attempt.examTitle,
     status: attempt.status,
     submittedAt: attempt.submittedAt,
+    // The student's own conduct record: shown even when the score is hidden,
+    // because it is what explains an auto-submitted paper.
+    focusLossCount: attempt.focusLossCount ?? 0,
+    autoSubmittedReason: attempt.autoSubmittedReason ?? null,
   };
   if ((exam?.showCorrections ?? 'now') === 'hidden') return { ...base, hidden: true };
   return {
@@ -319,12 +358,34 @@ export const startAttempt = async (org, user, examId, { accessCode } = {}) => {
     await finalize(existing, new Date(existing.endsAt));
   }
 
-  if (count >= (exam.attemptsAllowed ?? 1)) {
-    throw new AppError(409, 'ATTEMPTS_EXHAUSTED', 'You have used all the attempts for this exam.');
-  }
+  // A single-attempt exam caps this at one sitting whatever `attemptsAllowed`
+  // says (unless retakes are allowed). Past the cap, one unused retake grant
+  // buys exactly one more sitting.
+  const attemptsAllowed = effectiveAttemptsAllowed(exam);
+  const exhausted = () => {
+    const error = new AppError(409, 'ATTEMPTS_EXHAUSTED', 'You have used all the attempts for this exam.');
+    error.details = { attemptsAllowed, attemptsUsed: count };
+    return error;
+  };
+  const grantFilter = { organization: org._id, exam: exam._id, student: user._id, usedAt: null };
+  if (count >= attemptsAllowed && !(await OrgRetakeGrant.exists(grantFilter))) throw exhausted();
 
   const paper = await snapshotQuestions(org._id, exam);
   const now = new Date();
+
+  let retakeGrant = null;
+  if (count >= attemptsAllowed) {
+    // Claim the oldest unused grant atomically, so two start requests cannot
+    // spend the same grant. Claimed only once the paper is known to exist,
+    // and handed back below if the attempt cannot be created.
+    retakeGrant = await OrgRetakeGrant.findOneAndUpdate(
+      grantFilter,
+      { $set: { usedAt: now } },
+      { sort: { createdAt: 1 }, new: true },
+    );
+    if (!retakeGrant) throw exhausted();
+  }
+
   const startsAt = exam.startsAt ? new Date(exam.startsAt) : now;
   const endsAt =
     exam.mode === 'live'
@@ -343,10 +404,18 @@ export const startAttempt = async (org, user, examId, { accessCode } = {}) => {
       answers: paper.map((question) => ({ question: question.question, selectedIndex: null, correct: false })),
       marksPerQuestion: exam.marksPerQuestion ?? 1,
       negativeMarking: exam.negativeMarking ?? 0,
+      integrity: normalizeIntegrity(exam.integrity),
+      retakeGrant: retakeGrant?._id ?? null,
       startedAt: now,
       endsAt,
     });
   } catch (error) {
+    if (retakeGrant) {
+      await OrgRetakeGrant.updateOne(
+        { _id: retakeGrant._id, usedAt: now },
+        { $set: { usedAt: null } },
+      ).catch(() => {});
+    }
     // Lost a race with a second start request: return the paper the other request created.
     if (error?.code === 11000) {
       const resumed = await OrgAttempt.findOne({
@@ -393,12 +462,91 @@ export const saveAnswer = async (orgId, userId, attemptId, { questionId, selecte
 };
 
 export const submitAttempt = async (orgId, userId, attemptId) => {
-  const attempt = await loadOwnAttempt(orgId, userId, attemptId);
+  let attempt = await loadOwnAttempt(orgId, userId, attemptId);
   const exam = await OrgExam.findOne({ _id: attempt.exam, organization: orgId }).lean();
   if (attempt.status === 'in_progress') {
-    await finalize(attempt, isExpired(attempt) ? new Date(attempt.endsAt) : new Date());
+    attempt = await finalize(attempt, isExpired(attempt) ? new Date(attempt.endsAt) : new Date());
   }
   return { result: toStudentResult(attempt, exam) };
+};
+
+/**
+ * Record one focus-loss event against a sitting paper and enforce the
+ * attempt's snapshotted integrity rules. The decision itself (dedupe,
+ * offline grace, threshold) lives in `evaluateFocusLoss`; this writes it
+ * atomically against the count it was decided from, so two events arriving
+ * together cannot both slip past the threshold, and finalizes the paper
+ * server-side when the limit is passed in strict auto-submit mode.
+ *
+ * Returns `{ focusLossCount, maxFocusLoss, remainingFocusLoss, counted,
+ * deduped, action }` where action is `logged`, `warning` or
+ * `auto_submitted`; the last also carries the student's `result`.
+ */
+export const recordIntegrityEvent = async (orgId, userId, attemptId, { type, offline = false } = {}) => {
+  for (let tries = 0; tries < 3; tries += 1) {
+    const attempt = await loadOwnAttempt(orgId, userId, attemptId);
+    const integrity = normalizeIntegrity(attempt.integrity);
+
+    if (attempt.status !== 'in_progress') {
+      // A queued event arriving after the paper already auto-submitted gets
+      // the same answer again, not an error the page has to special-case.
+      if (attempt.autoSubmittedReason === 'focus_loss') {
+        const exam = await OrgExam.findOne({ _id: attempt.exam, organization: orgId }).lean();
+        return {
+          focusLossCount: attempt.focusLossCount ?? 0,
+          maxFocusLoss: integrity.maxFocusLoss,
+          remainingFocusLoss: Math.max(0, integrity.maxFocusLoss - (attempt.focusLossCount ?? 0)),
+          counted: false,
+          deduped: false,
+          action: 'auto_submitted',
+          result: toStudentResult(attempt, exam),
+        };
+      }
+      throw new AppError(409, 'ATTEMPT_CLOSED', 'This paper has already been submitted.');
+    }
+    if (isExpired(attempt)) {
+      await finalize(attempt, new Date(attempt.endsAt));
+      throw new AppError(409, 'EXAM_ENDED', 'Time is up. Your paper has been submitted.');
+    }
+
+    const now = new Date();
+    const decision = evaluateFocusLoss({
+      integrity,
+      focusLossCount: attempt.focusLossCount ?? 0,
+      events: attempt.focusLossEvents ?? [],
+      type,
+      offline: Boolean(offline),
+      now,
+    });
+    if (decision.deduped) return decision;
+
+    // A paper started before integrity shipped has no count field stored yet;
+    // that is a count of zero, not a conflict.
+    const count = attempt.focusLossCount ?? 0;
+    const updated = await OrgAttempt.findOneAndUpdate(
+      {
+        _id: attempt._id,
+        status: 'in_progress',
+        ...(count === 0
+          ? { $or: [{ focusLossCount: 0 }, { focusLossCount: { $exists: false } }] }
+          : { focusLossCount: count }),
+      },
+      {
+        $push: { focusLossEvents: { type, at: now, offline: Boolean(offline) } },
+        ...(decision.counted ? { $inc: { focusLossCount: 1 } } : {}),
+      },
+      { new: true },
+    );
+    if (!updated) continue; // A parallel event landed first; decide again from its count.
+
+    if (decision.action !== 'auto_submitted') return decision;
+
+    updated.autoSubmittedReason = 'focus_loss';
+    const finalized = await finalize(updated, new Date());
+    const exam = await OrgExam.findOne({ _id: updated.exam, organization: orgId }).lean();
+    return { ...decision, result: toStudentResult(finalized, exam) };
+  }
+  throw new AppError(409, 'ATTEMPT_CONFLICT', 'That event could not be recorded. Please try again.');
 };
 
 export const getMyResults = async (orgId, userId, { page = 1, limit = 20 } = {}) => {
@@ -418,10 +566,10 @@ export const getMyResults = async (orgId, userId, { page = 1, limit = 20 } = {})
 };
 
 export const getMyResult = async (orgId, userId, attemptId) => {
-  const attempt = await loadOwnAttempt(orgId, userId, attemptId);
+  let attempt = await loadOwnAttempt(orgId, userId, attemptId);
   if (attempt.status === 'in_progress') {
     if (isExpired(attempt)) {
-      await finalize(attempt, new Date(attempt.endsAt));
+      attempt = await finalize(attempt, new Date(attempt.endsAt));
     } else {
       throw new AppError(409, 'ATTEMPT_IN_PROGRESS', 'Finish this paper before viewing its result.');
     }

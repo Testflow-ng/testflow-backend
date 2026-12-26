@@ -1,5 +1,9 @@
 import { Router } from 'express';
 import * as admin from '../controllers/admin.controller.js';
+import * as apiTokens from '../controllers/apiToken.controller.js';
+import * as emailAdmin from '../controllers/emailAdmin.controller.js';
+import * as publicLibrary from '../controllers/publicLibrary.controller.js';
+import { listMaterialRequestsSchema, materialRequestStatusSchema } from '../validators/publicLibrary.schema.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { authorize } from '../middleware/authorize.js';
 import { validate } from '../middleware/validate.js';
@@ -39,6 +43,19 @@ router.post('/questions/bulk-toggle', admin.bulkToggleQuestions);
 // Data Retention
 router.get('/retention/overview', admin.getRetentionOverview);
 router.post('/retention/sweep', admin.triggerRetentionSweep);
+
+// Missing-material demand queue from public course pages
+router.get('/library/material-requests', validate(listMaterialRequestsSchema), publicLibrary.listMaterialRequests);
+router.patch('/library/material-requests/:id', validate(materialRequestStatusSchema), publicLibrary.setMaterialRequestStatus);
+
+// MCP service tokens (Super Admin only; plaintext shown once at creation)
+router.get('/api-tokens', authorize('super_admin'), apiTokens.listTokens);
+router.post('/api-tokens', authorize('super_admin'), apiTokens.createToken);
+router.delete('/api-tokens/:id', authorize('super_admin'), apiTokens.revokeToken);
+
+// Email diagnostics (Super Admin only; status is a dry run, test mails only the requester)
+router.get('/email/status', authorize('super_admin'), emailAdmin.getEmailStatus);
+router.post('/email/test', authorize('super_admin'), emailAdmin.sendEmailTest);
 
 // Admin Management (Super Admin only)
 router.get('/roster', authorize('super_admin'), admin.listAdmins);

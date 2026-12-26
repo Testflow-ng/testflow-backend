@@ -1,5 +1,3 @@
-import { createRequire } from 'module';
-const require = createRequire(import.meta.url);
 import { createServer } from 'node:http';
 import app from './app.js';
 import { config } from './config/env.js';

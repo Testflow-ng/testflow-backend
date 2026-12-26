@@ -14,8 +14,6 @@
  * run creates nothing. Passes that have lapsed are left alone; renewing gets the current
  * catalogue's keys at checkout.
  */
-import { createRequire } from 'module';
-const require = createRequire(import.meta.url);
 import { fileURLToPath } from 'node:url';
 import { connectDB, disconnectDB } from '../config/db.js';
 import { StudentEntitlement, isEntitlementLive } from '../models/StudentEntitlement.js';

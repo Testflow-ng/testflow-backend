@@ -1,5 +1,3 @@
-import { createRequire } from 'module';
-const require = createRequire(import.meta.url);
 import { connectDB, disconnectDB } from '../config/db.js';
 import { User } from '../models/User.js';
 import { logger } from '../utils/logger.js';

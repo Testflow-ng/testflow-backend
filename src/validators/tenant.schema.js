@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { FOCUS_LOSS_EVENT_TYPES } from '../config/examIntegrity.js';
 
 /**
  * The tenant site API (section 8 of the requirements doc): the calls the frontend makes when it is
@@ -60,6 +61,22 @@ export const tenantAnswerSchema = z.object({
     .object({
       questionId: objectId,
       selectedIndex: z.number().int().min(0).max(5).nullable(),
+    })
+    .strict(),
+});
+
+/**
+ * One focus-loss report from the sitting page. No client timestamp: the
+ * server stamps receipt time, so a skewed clock cannot move an event.
+ * `offline` marks an event queued while the connection was down; those are
+ * logged but never counted against the student.
+ */
+export const tenantIntegrityEventSchema = z.object({
+  params: z.object({ attemptId: objectId }).strict(),
+  body: z
+    .object({
+      type: z.enum(FOCUS_LOSS_EVENT_TYPES),
+      offline: z.boolean().optional().default(false),
     })
     .strict(),
 });
