@@ -170,6 +170,50 @@ describe('Everybody phase 1 — organizations (integration)', { skip }, () => {
     assert.equal(unverified.json.error.code, 'EMAIL_NOT_VERIFIED');
   });
 
+
+  it('workspace list is staff-only; a demoted owner membership is repaired', async () => {
+    const owner = await registerLogin();
+    const orgId = (await mkOrg(owner.c)).json.organization.id;
+
+    // Examiner membership must not surface as a manageable workspace.
+    const examiner = await registerLogin();
+    const inv = await owner.c.call('POST', `/api/v1/everybody/organizations/${orgId}/invitations`, {
+      body: { email: examiner.email, role: 'examiner' },
+    });
+    assert.equal((await examiner.c.call('POST', '/api/v1/everybody/invitations/accept', { body: { token: inv.json.token } })).status, 201);
+    const examinerList = await examiner.c.call('GET', '/api/v1/everybody/organizations');
+    assert.equal(examinerList.status, 200);
+    assert.ok(!examinerList.json.items.some((o) => o.id === orgId));
+    // Examiner still cannot create exams.
+    assert.equal((await examiner.c.call('POST', `/api/v1/everybody/organizations/${orgId}/exams`, {
+      body: { title: 'Nope', durationMinutes: 30 },
+    })).status, 403);
+
+    // Simulate the broken production row: ownerUser intact, membership demoted.
+    const { OrgMembership } = await import('../src/models/OrgMembership.js');
+    const { User } = await import('../src/models/User.js');
+    const ownerUser = await User.findOne({ email: owner.email }).lean();
+    await OrgMembership.updateOne(
+      { organization: orgId, user: ownerUser._id },
+      { $set: { role: 'student', status: 'active' } },
+    );
+
+    // Listing repairs it and reports the owner role.
+    const list = await owner.c.call('GET', '/api/v1/everybody/organizations');
+    const mine = list.json.items.find((o) => o.id === orgId);
+    assert.ok(mine, JSON.stringify(list.json));
+    assert.equal(mine.myRole, 'owner');
+    const repaired = await OrgMembership.findOne({ organization: orgId, user: ownerUser._id }).lean();
+    assert.equal(repaired.role, 'owner');
+    assert.equal(repaired.status, 'active');
+
+    // And exam creation works again for the owner.
+    const exam = await owner.c.call('POST', `/api/v1/everybody/organizations/${orgId}/exams`, {
+      body: { title: 'Integrity Test', durationMinutes: 30 },
+    });
+    assert.equal(exam.status, 201, JSON.stringify(exam.json));
+  });
+
   it('role escalation is refused: examiner cannot self-promote or touch the owner', async () => {
     const owner = await registerLogin();
     const orgId = (await mkOrg(owner.c)).json.organization.id;
