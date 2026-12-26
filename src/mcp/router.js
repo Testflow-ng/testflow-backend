@@ -58,8 +58,8 @@ router.all('/', async (req, res) => {
         return rpcResult(res, id, {
           protocolVersion: SUPPORTED_VERSIONS.includes(requested) ? requested : '2025-06-18',
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: 'testflow-admin', version: '1.0.0' },
-          instructions: 'TestFlow admin manager. Drafts freely; publish and delete need Daniel approval and are not exposed in v1.',
+          serverInfo: { name: 'testflow-admin', version: '2.0.0' },
+          instructions: 'TestFlow admin manager. Scopes decide which tools exist. Write tools require idempotencyKey; destructive and money tools also require confirm: true. Book PDFs upload via signed URL then complete, or base64 for small files.',
         });
       }
       case 'notifications/initialized':

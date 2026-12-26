@@ -14,7 +14,7 @@ test('normal admin can create own read+draft token', () => {
 });
 
 test('normal admin cannot grant publish/write scopes', () => {
-  for (const scope of ['library:publish', 'questions:publish', 'subjects:write', 'reviews:write']) {
+  for (const scope of ['library:publish', 'library:delete', 'questions:publish', 'questions:delete', 'subjects:write', 'subjects:delete', 'reviews:write', 'users:write', 'users:delete', 'settings:write', 'ads:write', 'orgs:write', 'billing:write', 'notifications:write', 'email:write', 'tokens:write', 'system:write']) {
     assert.throws(
       () => assertTokenCreationAllowed({ scopes: [scope], actor: admin, ownerId: 'admin-1' }),
       (err) => err.statusCode === 403,

@@ -163,7 +163,7 @@ export const createStudent = asyncHandler(async (req, res) => {
   const { fullName, email, matricNumber, password } = req.body;
 
   const existing = await User.findOne({
-    $or: [{ email }, { matricNumber: matricNumber || undefined }]
+    $or: [{ email }, ...(matricNumber ? [{ matricNumber }] : [])]
   });
 
   if (existing) {

@@ -1,16 +1,34 @@
 import mongoose from 'mongoose';
 
 export const API_TOKEN_SCOPES = Object.freeze([
-  'subjects:read', 'subjects:write',
-  'library:read', 'library:draft', 'library:publish',
-  'questions:read', 'questions:draft', 'questions:publish',
+  'subjects:read', 'subjects:write', 'subjects:delete',
+  'library:read', 'library:draft', 'library:publish', 'library:delete',
+  'questions:read', 'questions:draft', 'questions:publish', 'questions:delete',
   'reviews:read', 'reviews:write',
   'reports:read', 'audit:read',
+  'users:read', 'users:write', 'users:delete',
+  'settings:read', 'settings:write',
+  'ads:read', 'ads:write',
+  'orgs:read', 'orgs:write',
+  'billing:write',
+  'notifications:read', 'notifications:write',
+  'email:read', 'email:write',
+  'tokens:read', 'tokens:write',
+  'system:write',
 ]);
 
-/** Publish/write scopes: only a super admin may grant these. */
+/**
+ * Publish/write/delete/money scopes: only a super admin may grant these.
+ * Read and draft scopes stay grantable by a normal admin for their own token.
+ */
 export const ELEVATED_API_TOKEN_SCOPES = Object.freeze([
-  'subjects:write', 'library:publish', 'questions:publish', 'reviews:write',
+  'subjects:write', 'subjects:delete',
+  'library:publish', 'library:delete',
+  'questions:publish', 'questions:delete',
+  'reviews:write',
+  'users:write', 'users:delete',
+  'settings:write', 'ads:write', 'orgs:write', 'billing:write',
+  'notifications:write', 'email:write', 'tokens:write', 'system:write',
 ]);
 
 /** Read + draft scopes a normal admin may grant their own token. */
