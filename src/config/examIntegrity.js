@@ -38,7 +38,12 @@ export const FOCUS_LOSS_DEDUPE_MS = 2_000;
  * Unknown keys are dropped, so a stored snapshot is always exactly these six.
  */
 export const normalizeIntegrity = (input, base) => {
-  const merged = { ...DEFAULT_INTEGRITY, ...(base ?? {}), ...(input ?? {}) };
+  // Callers pass Mongoose subdocuments (attempt.integrity) as well as plain
+  // objects. Spreading a subdocument copies its internals, not its fields,
+  // which silently reset strict mode to the defaults in the sitting view
+  // and focus-loss evaluation. Unwrap to a plain object first.
+  const plain = (value) => (value?.toObject ? value.toObject() : value) ?? {};
+  const merged = { ...DEFAULT_INTEGRITY, ...plain(base), ...plain(input) };
   return {
     strictMode: Boolean(merged.strictMode),
     disableCopy: Boolean(merged.disableCopy),
