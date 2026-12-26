@@ -1,39 +1,82 @@
-import { connectDB, disconnectDB } from '../config/db.js';
-import { User } from '../models/User.js';
+import { randomUUID } from 'node:crypto';
+// DB/model modules are imported dynamically AFTER env validation passes, so
+// a refused run never loads app config or opens a database connection.
+import { validateSeedFounderEnv, planPromotion, buildPromotionAudit } from './superAdminRecovery.js';
 
-const founderDetails = {
-  fullName: 'Founder',
-  email: 'owaedison18@gmail.com',
-  passwordHash: 'Eddyrus1234', // The model pre-save hook will hash this
-  role: 'super_admin',
-  isEmailVerified: true
-};
-
+/**
+ * Create (or promote) the founder super_admin account from environment
+ * variables only. Refuses to run when they are missing; no credential is
+ * stored in this repository. Runbook: docs/super-admin-recovery.md
+ *
+ *   FOUNDER_EMAIL=<email> FOUNDER_PASSWORD=<new strong password> \
+ *     node src/scripts/seed-founder.js
+ *   # optional: FOUNDER_FULL_NAME=<name>
+ *
+ * If the account already exists its password is NOT changed (use the
+ * forgot-password flow for that); it is promoted to super_admin, its
+ * tokenVersion is bumped, and an AdminAction audit record is written.
+ * Prefer promote-super-admin.js for recovery of an existing admin account.
+ */
 const run = async () => {
+  // Refuse before opening a database connection when env is incomplete.
+  let founder;
   try {
-    await connectDB();
+    founder = validateSeedFounderEnv(process.env);
+  } catch (error) {
+    console.error(error.message);
+    process.exit(1);
+  }
+  const { fullName, email, password } = founder;
 
-    // Check if user already exists
-    let user = await User.findOne({ email: founderDetails.email });
-
+  const { connectDB, disconnectDB } = await import('../config/db.js');
+  const { User } = await import('../models/User.js');
+  const { AdminAction } = await import('../models/AdminAction.js');
+  await connectDB();
+  try {
+    let user = await User.findOne({ email }).select('+tokenVersion');
+    let before;
     if (user) {
-      console.log(`User ${founderDetails.email} already exists. Promoting to super_admin...`);
-      user.role = 'super_admin';
-      user.isEmailVerified = true;
-      await user.save();
-      console.log('Update successful.');
+      before = planPromotion(user).before;
+      const updated = await User.updateOne(
+        { _id: user._id, role: before.role, tokenVersion: before.tokenVersion },
+        { $set: { role: 'super_admin', isEmailVerified: true }, $inc: { tokenVersion: 1 } },
+      );
+      if (updated.modifiedCount !== 1) {
+        throw new Error('Aborted: the account changed while this script was running. Re-check and re-run.');
+      }
+      console.log(`Existing account ${email} promoted to super_admin. Password unchanged.`);
     } else {
-      console.log(`Creating new Super Admin: ${founderDetails.email}...`);
-      await User.create(founderDetails);
-      console.log('Creation successful.');
+      before = { role: null, tokenVersion: null };
+      // passwordHash holds the plaintext only until the model pre-save hook hashes it.
+      user = await User.create({
+        fullName,
+        email,
+        passwordHash: password,
+        role: 'super_admin',
+        isEmailVerified: true,
+      });
+      console.log(`Created super_admin account ${email}.`);
     }
 
-  } catch (error) {
-    console.error('Seeding failed:', error);
+    const after = { role: 'super_admin', tokenVersion: (before.tokenVersion ?? 0) + (before.role === null ? 0 : 1) };
+    const audit = await AdminAction.create(
+      buildPromotionAudit({
+        user,
+        email,
+        before,
+        after,
+        idempotencyKey: `seed-founder:${randomUUID()}`,
+        tool: 'seed-founder',
+        action: before.role === null ? 'create_super_admin' : 'promote_super_admin',
+      }),
+    );
+    console.log(`Audit record: ${audit._id}`);
   } finally {
     await disconnectDB();
-    process.exit(0);
   }
 };
 
-run();
+run().catch((error) => {
+  console.error(`\nSeeding failed: ${error.message}`);
+  process.exit(1);
+});
