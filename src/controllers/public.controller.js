@@ -49,6 +49,8 @@ export const getConfig = asyncHandler(async (req, res) => {
   const settings = await Settings.getInstance();
   res.json({
     isPostUtmeActive: settings.isPostUtmeActive,
+    // Missing on settings documents created before this field existed: open.
+    isLibraryOpen: settings.isLibraryOpen !== false,
     postUtmePrice: settings.postUtmePrice,
     paymentInfo: {
       accountNumber: settings.paymentAccountNumber,
