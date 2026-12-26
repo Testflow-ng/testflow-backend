@@ -1,6 +1,7 @@
 import nodemailer from 'nodemailer';
 import { Resend } from 'resend';
 import { config } from '../config/env.js';
+import { assessEmailConfig, DEFAULT_EMAIL_FROM } from '../config/emailConfig.js';
 import { logger } from '../utils/logger.js';
 
 const resendClient = config.RESEND_API_KEY ? new Resend(config.RESEND_API_KEY) : null;
@@ -186,7 +187,18 @@ export const buildCleanEmailHtml = ({
 </html>`;
 };
 
-const DEFAULT_FROM = 'Testflow <hello@testflow.com.ng>';
+const DEFAULT_FROM = DEFAULT_EMAIL_FROM;
+
+/**
+ * Sanitised email configuration for the super-admin status endpoint.
+ * Reports presence, never secret values. `deliverySuppressed` is true in
+ * tests, where sends are captured instead of delivered.
+ */
+export const getEmailConfigStatus = () => ({
+  ...assessEmailConfig(config),
+  environment: config.NODE_ENV,
+  deliverySuppressed: shouldSkipExternalDelivery(),
+});
 
 /**
  * The sender line. Everybody mail keeps TestFlow's verified address (the only one we can sign) and
@@ -229,7 +241,10 @@ const send = async ({ to, subject, html, text, fromName, replyTo }) => {
         ...(replyTo ? { replyTo } : {}),
       });
       if (error) {
-        logger.error(`[email] Resend delivery error for "${subject}" -> ${to}:`, error);
+        logger.error(
+          `[email] Resend delivery error for "${subject}" -> ${to}: ` +
+            `${error.name ?? 'error'}${error.statusCode ? ` (${error.statusCode})` : ''} ${error.message ?? ''}`.trim(),
+        );
         throw new Error(error.message || 'Resend delivery failed');
       }
       logger.info(`[email] Successfully sent via Resend to ${to} (id: ${data?.id})`);
@@ -253,14 +268,49 @@ const send = async ({ to, subject, html, text, fromName, replyTo }) => {
     return;
   }
 
-  // Neither Resend nor SMTP is configured (e.g. local development)
+  // Neither Resend nor SMTP is configured. In production this is a hard
+  // failure: silently "succeeding" would leave password resets and receipts
+  // undelivered with no signal. Callers already log/handle send failures.
+  // The message text is never logged in production (it can contain reset links).
+  if (config.isProduction) {
+    logger.error(`[email] No provider configured; cannot send "${subject}" -> ${to}`);
+    throw new Error('Email is not configured on the server (set RESEND_API_KEY). See docs/email-setup.md.');
+  }
   logger.warn(`[email] Neither Resend nor SMTP configured; skipped sending "${subject}" -> ${to}`);
   logger.info(`[email] [DEV PREVIEW] ${text}`);
 };
 
+/**
+ * One plain test message, for the super-admin email test endpoint. The
+ * recipient is always the requesting admin's own address (enforced by the
+ * controller); there is deliberately no arbitrary-recipient path.
+ */
+export const sendAdminTestEmail = async (to) => {
+  const sentAt = new Date().toISOString();
+  const result = await send({
+    to,
+    subject: 'TestFlow email test',
+    text:
+      `This is a test email from the TestFlow backend, sent at ${sentAt}.\n\n` +
+      'If you received it, the configured provider accepted mail from the configured sender. ' +
+      'Check the message headers for spf=pass, dkim=pass and dmarc=pass.',
+    html: buildCleanEmailHtml({
+      badge: 'Email test',
+      title: 'Email delivery works',
+      preheader: 'Test email from the TestFlow backend.',
+      bodyHtml:
+        `<p style="margin: 0 0 16px 0;">This is a test email from the TestFlow backend, sent at ${escapeHtml(sentAt)}.</p>` +
+        '<p style="margin: 0;">If you received it, the configured provider accepted mail from the configured sender. ' +
+        'Check the message headers for <strong>spf=pass</strong>, <strong>dkim=pass</strong> and <strong>dmarc=pass</strong>.</p>',
+    }),
+  });
+  return { id: result?.id ?? null, suppressed: result?.id === 'test-email-suppressed', sentAt };
+};
+
 export const sendVerificationEmail = async (user, token) => {
   const url = `${config.CLIENT_URL}/verify-email?token=${token}`;
-  logger.info(`[email] Verification link generated for ${user.email}: ${url}`);
+  // Never log the URL: it carries a live token, and host logs outlive it.
+  logger.info(`[email] Verification email queued for ${user.email}`);
 
   const bodyHtml = `
     <p style="margin: 0 0 16px 0;">Hello <strong>${escapeHtml(user.fullName)}</strong>,</p>
@@ -323,7 +373,8 @@ export const sendPlanChangeEmail = async ({ to, name, orgName, planName, liveUnp
 
 export const sendPasswordResetEmail = async (user, token) => {
   const url = `${config.CLIENT_URL}/reset-password?token=${token}`;
-  logger.info(`[email] Password reset link generated for ${user.email}: ${url}`);
+  // Never log the URL: it carries a live token, and host logs outlive it.
+  logger.info(`[email] Password reset email queued for ${user.email}`);
 
   const bodyHtml = `
     <p style="margin: 0 0 16px 0;">Hello <strong>${escapeHtml(user.fullName)}</strong>,</p>
