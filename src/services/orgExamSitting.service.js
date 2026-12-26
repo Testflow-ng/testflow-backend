@@ -354,7 +354,19 @@ export const startAttempt = async (org, user, examId, { accessCode } = {}) => {
   });
 
   if (existing) {
-    if (!isExpired(existing)) return { attempt: toSittingView(existing) };
+    if (!isExpired(existing)) {
+      // Escalation only: a paper started before the organiser switched strict
+      // mode on (the sitting page auto-starts on open, so this is easy to do
+      // by accident) must not resume under the old lax snapshot, or strict
+      // mode never reaches the student. Loosening mid-sitting still does not
+      // apply: a strict snapshot is never replaced by a laxer exam setting.
+      const examIntegrity = normalizeIntegrity(exam.integrity);
+      if (examIntegrity.strictMode && !normalizeIntegrity(existing.integrity).strictMode) {
+        existing.integrity = examIntegrity;
+        await existing.save();
+      }
+      return { attempt: toSittingView(existing) };
+    }
     await finalize(existing, new Date(existing.endsAt));
   }
 

@@ -329,4 +329,31 @@ describe('exam integrity (integration)', { skip }, () => {
     assert.equal(out.json.action, 'auto_submitted', 'the snapshot at start governs the sitting');
     assert.equal(out.json.maxFocusLoss, 0);
   });
+
+  it('enabling strict mode after a paper auto-started escalates the resumed sitting', async () => {
+    // The sitting page auto-starts on open, so a student can hold an
+    // in-progress paper snapshotted before the organiser turned strict mode
+    // on. Resuming it must adopt strict mode, or it never reaches the page.
+    const { c, org, exam, t } = await setup({ integrity: { strictMode: false } });
+    const started = await start(t, exam.id);
+    assert.equal(started.json.attempt.integrity.strictMode, false);
+    await t.call('PATCH', `/api/v1/public/attempts/${started.json.attempt.id}/answers`, {
+      body: { questionId: started.json.attempt.questions[0].id, selectedIndex: 0 },
+    });
+
+    const patched = await c.call('PATCH', `/api/v1/everybody/organizations/${org.id}/exams/${exam.id}`, {
+      body: { integrity: { strictMode: true, disableCopy: true, maxFocusLoss: 0, focusLossAction: 'auto_submit' } },
+    });
+    assert.equal(patched.json.exam.integrity.strictMode, true);
+
+    const resumed = await start(t, exam.id);
+    assert.equal(resumed.status, 201, JSON.stringify(resumed.json));
+    assert.equal(resumed.json.attempt.id, started.json.attempt.id, 'same paper resumed');
+    assert.equal(resumed.json.attempt.integrity.strictMode, true, 'strict mode reaches the sitting view');
+    assert.equal(resumed.json.attempt.integrity.disableCopy, true);
+    assert.equal(resumed.json.attempt.integrity.maxFocusLoss, 0);
+
+    const out = await event(t, resumed.json.attempt.id, { type: 'window_blur' });
+    assert.equal(out.json.action, 'auto_submitted', 'focus loss is enforced on the escalated paper');
+  });
 });
