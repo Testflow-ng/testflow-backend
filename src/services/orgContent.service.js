@@ -5,9 +5,11 @@ import { OrgQuestionBank } from '../models/OrgQuestionBank.js';
 import { OrgQuestionFlag } from '../models/OrgQuestionFlag.js';
 import { OrgPost } from '../models/OrgPost.js';
 import { OrgAttempt } from '../models/OrgAttempt.js';
+import { OrgRetakeGrant } from '../models/OrgRetakeGrant.js';
 import { OrgBook } from '../models/OrgBook.js';
 import { OrgMembership } from '../models/OrgMembership.js';
 import { User } from '../models/User.js';
+import { effectiveAttemptsAllowed, normalizeIntegrity } from '../config/examIntegrity.js';
 import { AppError } from '../utils/AppError.js';
 import { deleteObject } from '../utils/r2.js';
 import { entitlementsFor, requireWritableSubscription } from './entitlements.js';
@@ -128,18 +130,22 @@ export const toExamView = (exam) => ({
   allowedCount: (exam.allowedEmails ?? []).length,
   showCorrections: exam.showCorrections ?? 'now',
   attemptsAllowed: exam.attemptsAllowed ?? 1,
+  // Sittings before a retake grant is needed; a single-attempt exam caps this at one.
+  effectiveAttemptsAllowed: effectiveAttemptsAllowed(exam),
+  integrity: normalizeIntegrity(exam.integrity),
   shuffleQuestions: Boolean(exam.shuffleQuestions),
   shuffleOptions: Boolean(exam.shuffleOptions),
   marksPerQuestion: exam.marksPerQuestion ?? 1,
   negativeMarking: exam.negativeMarking ?? 0,
   priceMinor: exam.priceMinor ?? 0,
   currency: exam.currency ?? 'NGN',
+  paymentPolicy: exam.paymentPolicy ?? 'per_session',
   status: exam.status ?? 'draft',
   createdAt: exam.createdAt ?? null,
   updatedAt: exam.updatedAt ?? null,
 });
 
-const examPatchFrom = (body) => {
+const examPatchFrom = (body, existingIntegrity) => {
   const patch = {};
   if (body.title !== undefined) patch.title = body.title;
   if (body.instructions !== undefined) patch.instructions = body.instructions;
@@ -158,6 +164,9 @@ const examPatchFrom = (body) => {
   if (body.negativeMarking !== undefined) patch.negativeMarking = body.negativeMarking;
   if (body.priceMinor !== undefined) patch.priceMinor = body.priceMinor;
   if (body.currency !== undefined) patch.currency = body.currency;
+  if (body.paymentPolicy !== undefined) patch.paymentPolicy = body.paymentPolicy;
+  // Partial integrity updates merge over the current settings, never reset them.
+  if (body.integrity !== undefined) patch.integrity = normalizeIntegrity(body.integrity, existingIntegrity);
   return patch;
 };
 
@@ -202,6 +211,8 @@ export const createExam = async (org, body, actorId) => {
     negativeMarking: patch.negativeMarking ?? 0,
     priceMinor: patch.priceMinor ?? 0,
     currency: patch.currency ?? 'NGN',
+    paymentPolicy: patch.paymentPolicy ?? 'per_session',
+    integrity: patch.integrity ?? normalizeIntegrity(),
     createdBy: actorId,
   });
   return toExamView(exam.toObject());
@@ -260,6 +271,8 @@ const resultRow = (attempt) => ({
   timeMinutes: attempt.timeMinutes,
   submittedAt: attempt.submittedAt,
   status: attempt.status,
+  focusLossCount: attempt.focusLossCount ?? 0,
+  autoSubmittedReason: attempt.autoSubmittedReason ?? null,
 });
 
 /** One paper with the snapshot it was marked against, for the organiser. */
@@ -268,6 +281,13 @@ export const toAttemptAdminView = (attempt) => {
   return {
     ...resultRow(attempt),
     startedAt: attempt.startedAt,
+    integrity: normalizeIntegrity(attempt.integrity),
+    focusLossEvents: (attempt.focusLossEvents ?? []).map((event) => ({
+      type: event.type,
+      at: event.at,
+      offline: Boolean(event.offline),
+    })),
+    retakeGrantId: attempt.retakeGrant ? String(attempt.retakeGrant) : null,
     questions: (attempt.questions ?? []).map((question) => {
       const answer = answers.get(String(question.question));
       return {
@@ -368,11 +388,47 @@ export const getAttempt = async (orgId, attemptId) => {
   return toAttemptAdminView(attempt);
 };
 
+export const toRetakeGrantView = (grant) => ({
+  id: String(grant._id),
+  examId: String(grant.exam),
+  studentId: String(grant.student),
+  grantedBy: String(grant.grantedBy),
+  reason: grant.reason ?? '',
+  usedAt: grant.usedAt ?? null,
+  createdAt: grant.createdAt ?? null,
+});
+
+/**
+ * Give one student one extra sitting of one exam. The grant sits unused
+ * until the student starts past their attempt limit, so it can be given
+ * before they have used the attempts they already have. `studentId` is the
+ * console's student id (the membership row); the user id works too.
+ */
+export const grantRetake = async (orgId, examId, { studentId, reason } = {}, actorId) => {
+  await requireWritableSubscription(orgId);
+  const exam = await OrgExam.findOne({ _id: examId, organization: orgId }).select('_id').lean();
+  if (!exam) throw new AppError(404, 'EXAM_NOT_FOUND', 'That exam does not exist.');
+
+  const membership =
+    (await OrgMembership.findOne({ _id: studentId, organization: orgId, role: 'student', status: 'active' }).lean()) ??
+    (await OrgMembership.findOne({ user: studentId, organization: orgId, role: 'student', status: 'active' }).lean());
+  if (!membership) throw new AppError(404, 'STUDENT_NOT_FOUND', 'That student does not exist.');
+
+  const grant = await OrgRetakeGrant.create({
+    organization: orgId,
+    exam: exam._id,
+    student: membership.user,
+    grantedBy: actorId,
+    reason: reason ?? '',
+  });
+  return toRetakeGrantView(grant.toObject());
+};
+
 export const updateExam = async (org, examId, body) => {
   await requireWritableSubscription(org._id);
-  const patch = examPatchFrom(body);
   const existing = await OrgExam.findOne({ _id: examId, organization: org._id }).lean();
   if (!existing) throw new AppError(404, 'EXAM_NOT_FOUND', 'That exam does not exist.');
+  const patch = examPatchFrom(body, existing.integrity);
   await assertExamUnlocked(org._id, existing, patch);
 
   // Only *switching to* a paid feature is blocked. A downgraded organisation can still edit the
@@ -1036,6 +1092,8 @@ export const getStudent = async (orgId, studentId) => {
       timeMinutes: row.timeMinutes,
       submittedAt: row.submittedAt,
       status: row.status,
+      focusLossCount: row.focusLossCount ?? 0,
+      autoSubmittedReason: row.autoSubmittedReason ?? null,
     })),
   };
 };

@@ -1,6 +1,26 @@
 import mongoose from 'mongoose';
+import { DEFAULT_INTEGRITY, FOCUS_LOSS_EVENT_TYPES } from '../config/examIntegrity.js';
+import { integritySchema } from './OrgExam.js';
 
 export const ORG_ATTEMPT_STATUSES = Object.freeze(['in_progress', 'submitted', 'timed_out']);
+
+/**
+ * Why a paper was ended by the server rather than the student. There is no
+ * separate `auto_submitted` status: the paper is `submitted` like any other
+ * (so result counts and averages keep working) and this field says why.
+ */
+export const AUTO_SUBMITTED_REASONS = Object.freeze(['focus_loss']);
+
+const focusLossEventSchema = new mongoose.Schema(
+  {
+    type: { type: String, enum: FOCUS_LOSS_EVENT_TYPES, required: true },
+    // Server receipt time, never the client's clock.
+    at: { type: Date, required: true },
+    // Reported after a connection drop: logged for the record, never counted.
+    offline: { type: Boolean, default: false },
+  },
+  { _id: false },
+);
 
 const optionSchema = new mongoose.Schema(
   {
@@ -62,6 +82,14 @@ const orgAttemptSchema = new mongoose.Schema(
     marksPerQuestion: { type: Number, default: 1, min: 0 },
     negativeMarking: { type: Number, default: 0, min: 0 },
     scorePercent: { type: Number, default: null },
+    // Copied from the exam at start, like the marking rules above.
+    integrity: { type: integritySchema, default: () => ({ ...DEFAULT_INTEGRITY }) },
+    focusLossEvents: { type: [focusLossEventSchema], default: [] },
+    // Counted losses only: offline events and deduped bursts are excluded.
+    focusLossCount: { type: Number, default: 0, min: 0 },
+    autoSubmittedReason: { type: String, enum: [...AUTO_SUBMITTED_REASONS, null], default: null },
+    // The retake grant this sitting consumed, when it ran past the attempt limit.
+    retakeGrant: { type: mongoose.Schema.Types.ObjectId, ref: 'OrgRetakeGrant', default: null },
     timeMinutes: { type: Number, default: null },
     startedAt: { type: Date, default: Date.now },
     endsAt: { type: Date, required: true },

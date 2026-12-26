@@ -118,6 +118,9 @@ export const getExams = asyncHandler(async (req, res) => {
       priceMinor: e.priceMinor,
       currency: e.currency,
       access: e.access,
+      attemptsAllowed: e.attemptsAllowed,
+      effectiveAttemptsAllowed: e.effectiveAttemptsAllowed,
+      integrity: e.integrity,
       mode: e.mode,
       startsAt: e.startsAt,
       status: e.status,
@@ -170,6 +173,12 @@ export const saveAnswer = asyncHandler(async (req, res) => {
 export const submitAttempt = asyncHandler(async (req, res) => {
   await requireStudent(req.tenant.org._id, req.user);
   res.json(await sitting.submitAttempt(req.tenant.org._id, req.user._id, req.params.attemptId));
+});
+
+/** POST /api/v1/public/attempts/:attemptId/integrity-events — one focus-loss report from the sitting page. */
+export const recordIntegrityEvent = asyncHandler(async (req, res) => {
+  await requireStudent(req.tenant.org._id, req.user);
+  res.json(await sitting.recordIntegrityEvent(req.tenant.org._id, req.user._id, req.params.attemptId, req.body));
 });
 
 /** POST /api/v1/public/questions/:questionId/flag — report a question from a paper. */

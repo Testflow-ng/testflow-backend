@@ -11,6 +11,7 @@ import {
   tenantStartExamSchema,
   tenantAttemptParamSchema,
   tenantAnswerSchema,
+  tenantIntegrityEventSchema,
   tenantResultsQuerySchema,
   tenantCheckoutSchema,
   tenantVerifyPaymentSchema,
@@ -24,6 +25,15 @@ import { sharedRateLimit } from '../middleware/rateLimit.js';
 const router = Router();
 
 const refreshLimit = sharedRateLimit({ name: 'tenant-refresh', windowMs: 15 * 60_000, max: 120, key: (req) => req.ip });
+
+// Focus-loss reports are small and bursty by nature; cap them per student and
+// paper so the event log cannot be used as a write amplifier.
+const integrityLimit = sharedRateLimit({
+  name: 'tenant-integrity-events',
+  windowMs: 60_000,
+  max: 60,
+  key: (req) => `${req.user?._id ?? req.ip}:${req.params?.attemptId ?? ''}`,
+});
 
 const flagLimit = sharedRateLimit({
   name: 'tenant-question-flag',
@@ -68,6 +78,7 @@ router.get('/payments/verify', resolveTenant, authenticate, validate(tenantVerif
 router.post('/exams/:examId/start', resolveTenant, authenticate, validate(tenantStartExamSchema), tenant.startExam);
 router.patch('/attempts/:attemptId/answers', resolveTenant, authenticate, validate(tenantAnswerSchema), tenant.saveAnswer);
 router.post('/attempts/:attemptId/submit', resolveTenant, authenticate, validate(tenantAttemptParamSchema), tenant.submitAttempt);
+router.post('/attempts/:attemptId/integrity-events', resolveTenant, authenticate, validate(tenantIntegrityEventSchema), integrityLimit, tenant.recordIntegrityEvent);
 
 // Results and corrections.
 router.get('/results', resolveTenant, authenticate, validate(tenantResultsQuerySchema), tenant.getResults);

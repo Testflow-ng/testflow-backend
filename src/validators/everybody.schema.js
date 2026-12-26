@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { PLAN_KEYS } from '../models/PlanDefinition.js';
 import { SITE_TEMPLATES, SITE_PAGES } from '../models/SiteConfig.js';
+import { FOCUS_LOSS_ACTIONS } from '../config/examIntegrity.js';
 
 const objectId = z.string().regex(/^[0-9a-fA-F]{24}$/, 'Invalid id.');
 
@@ -199,6 +200,18 @@ export const orgStudentsAddSchema = z.object({
 
 /* --- Exams --- */
 
+/** Partial on update: omitted fields keep the exam's current settings. */
+const examIntegrity = z
+  .object({
+    strictMode: z.boolean().optional(),
+    disableCopy: z.boolean().optional(),
+    maxFocusLoss: z.coerce.number().int().min(0).max(20).optional(),
+    focusLossAction: z.enum(FOCUS_LOSS_ACTIONS).optional(),
+    singleAttempt: z.boolean().optional(),
+    allowRetakes: z.boolean().optional(),
+  })
+  .strict();
+
 const examBody = {
   title: z.string().trim().min(1).max(200).optional(),
   instructions: z.string().trim().max(5000).optional(),
@@ -219,6 +232,7 @@ const examBody = {
   priceMinor: z.coerce.number().int().min(0).optional(),
   currency: z.string().trim().length(3).optional(),
   paymentPolicy: z.enum(['per_session', 'once']).optional(),
+  integrity: examIntegrity.optional(),
 };
 
 export const orgExamListSchema = z.object({
@@ -252,6 +266,20 @@ export const orgExamResultsSchema = z.object({
 
 export const orgAttemptParamSchema = z.object({
   params: z.object({ organizationId: objectId, attemptId: objectId }).strict(),
+});
+
+/**
+ * Grant one extra sitting. `studentId` is the console's student id (the
+ * membership row); the student's user id is accepted too.
+ */
+export const orgRetakeGrantSchema = z.object({
+  params: z.object({ organizationId: objectId, examId: objectId }).strict(),
+  body: z
+    .object({
+      studentId: objectId,
+      reason: z.string().trim().max(500).optional(),
+    })
+    .strict(),
 });
 
 /* --- Questions --- */

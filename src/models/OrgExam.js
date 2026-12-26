@@ -1,4 +1,23 @@
 import mongoose from 'mongoose';
+import { DEFAULT_INTEGRITY, FOCUS_LOSS_ACTIONS } from '../config/examIntegrity.js';
+
+/**
+ * The integrity settings an organisation opts into for one exam. Shared with
+ * `OrgAttempt`, which snapshots them at start so a later edit to the exam
+ * cannot change the rules of a paper already being sat.
+ */
+export const integritySchema = new mongoose.Schema(
+  {
+    strictMode: { type: Boolean, default: DEFAULT_INTEGRITY.strictMode },
+    // Only enforced while `strictMode` is on; stored either way.
+    disableCopy: { type: Boolean, default: DEFAULT_INTEGRITY.disableCopy },
+    maxFocusLoss: { type: Number, default: DEFAULT_INTEGRITY.maxFocusLoss, min: 0, max: 20 },
+    focusLossAction: { type: String, enum: FOCUS_LOSS_ACTIONS, default: DEFAULT_INTEGRITY.focusLossAction },
+    singleAttempt: { type: Boolean, default: DEFAULT_INTEGRITY.singleAttempt },
+    allowRetakes: { type: Boolean, default: DEFAULT_INTEGRITY.allowRetakes },
+  },
+  { _id: false },
+);
 
 /**
  * An exam an organisation builds and runs for its own students.
@@ -43,6 +62,9 @@ const orgExamSchema = new mongoose.Schema(
     marksPerQuestion: { type: Number, default: 1, min: 0 },
     negativeMarking: { type: Number, default: 0, min: 0 },
     attemptsAllowed: { type: Number, default: 1, min: 1 },
+    // Opt-in sitting rules (strict mode, focus loss, single attempt). Not
+    // plan-gated: every plan may switch them on per exam.
+    integrity: { type: integritySchema, default: () => ({ ...DEFAULT_INTEGRITY }) },
 
     priceMinor: { type: Number, default: 0, min: 0 },
     currency: { type: String, default: 'NGN', uppercase: true },
