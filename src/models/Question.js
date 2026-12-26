@@ -28,6 +28,16 @@ const questionSchema = new mongoose.Schema(
     topic: { type: String, trim: true, maxlength: 160 },
     subtopic: { type: String, trim: true, maxlength: 160 },
     difficulty: { type: String, enum: ['easy', 'medium', 'hard'], default: 'medium' },
+    // Review lifecycle for generated/imported questions. Existing rows default to
+    // published; draft batches set status:'draft' and isActive:false together.
+    status: { type: String, enum: ['draft', 'in_review', 'approved', 'published', 'rejected', 'archived'], default: 'published', index: true },
+    sourceBatch: { type: mongoose.Schema.Types.ObjectId, ref: 'QuestionImportBatch', index: true },
+    sourceBook: { type: mongoose.Schema.Types.ObjectId, ref: 'Book' },
+    sourcePages: { type: String, trim: true, maxlength: 80 },
+    dedupeHash: { type: String, trim: true, maxlength: 128, index: true },
+    generatedBy: { type: String, trim: true, maxlength: 80 },
+    reviewedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    reviewedAt: { type: Date },
     isActive: { type: Boolean, default: true },
     isShareable: { type: Boolean, default: true },
     shareTitle: { type: String, trim: true, maxlength: 200 },
@@ -45,6 +55,7 @@ questionSchema.pre('validate', function validateCorrectIndex(next) {
 });
 
 questionSchema.index({ subject: 1, isActive: 1 });
+questionSchema.index({ subject: 1, isActive: 1, status: 1, topic: 1 });
 // Backs the admin list query (filter by subject, sort by newest).
 questionSchema.index({ subject: 1, createdAt: -1 });
 
