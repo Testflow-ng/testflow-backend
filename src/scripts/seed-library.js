@@ -14,8 +14,6 @@
  *    `403 DOWNLOAD_NOT_AVAILABLE` until a real PDF is uploaded to R2 and the key is set on the
  *    book. That is the honest state: no file exists yet, so no link is minted.
  */
-import { createRequire } from 'module';
-const require = createRequire(import.meta.url);
 import { fileURLToPath } from 'node:url';
 import { connectDB, disconnectDB } from '../config/db.js';
 import { Book } from '../models/Book.js';
