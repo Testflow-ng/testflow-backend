@@ -68,4 +68,8 @@ subscriptionSchema.set('toJSON', {
   },
 });
 
+// Admin command centre reporting indexes (status/date aggregations).
+subscriptionSchema.index({ status: 1, planKey: 1, currentPeriodEnd: 1 });
+subscriptionSchema.index({ isTrial: 1, trialEndsAt: 1 });
+
 export const Subscription = mongoose.model('Subscription', subscriptionSchema);

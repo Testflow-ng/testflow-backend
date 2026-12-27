@@ -15,4 +15,9 @@ const trialClaimSchema = new mongoose.Schema(
   { timestamps: true },
 );
 
+// Admin command centre reporting indexes (status/date aggregations).
+trialClaimSchema.index({ user: 1 });
+trialClaimSchema.index({ organization: 1 });
+trialClaimSchema.index({ createdAt: -1 });
+
 export const TrialClaim = mongoose.model('TrialClaim', trialClaimSchema);

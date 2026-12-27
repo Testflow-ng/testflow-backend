@@ -85,4 +85,8 @@ studentPurchaseSchema.set('toJSON', {
   },
 });
 
+// Admin command centre reporting indexes (status/date aggregations).
+studentPurchaseSchema.index({ status: 1, paidAt: -1 });
+studentPurchaseSchema.index({ planKey: 1, status: 1, paidAt: -1 });
+
 export const StudentPurchase = mongoose.model('StudentPurchase', studentPurchaseSchema);

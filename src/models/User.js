@@ -101,4 +101,8 @@ userSchema.set('toJSON', {
   },
 });
 
+// Admin command centre reporting indexes (status/date aggregations).
+userSchema.index({ createdAt: -1 });
+userSchema.index({ lastActiveAt: -1 });
+
 export const User = mongoose.model('User', userSchema);

@@ -22,4 +22,7 @@ orgMembershipSchema.index(
   { unique: true, partialFilterExpression: { role: 'owner', status: 'active' } },
 );
 
+// Admin command centre reporting indexes (status/date aggregations).
+orgMembershipSchema.index({ status: 1, role: 1, user: 1 });
+
 export const OrgMembership = mongoose.model('OrgMembership', orgMembershipSchema);

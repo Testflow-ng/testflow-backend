@@ -42,4 +42,7 @@ orgWithdrawalSchema.set('toJSON', {
   },
 });
 
+// Admin command centre reporting indexes (status/date aggregations).
+orgWithdrawalSchema.index({ status: 1, createdAt: -1 });
+
 export const OrgWithdrawal = mongoose.model('OrgWithdrawal', orgWithdrawalSchema);

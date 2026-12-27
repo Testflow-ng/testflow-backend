@@ -57,4 +57,7 @@ adPaymentSchema.set('toJSON', {
   },
 });
 
+// Admin command centre reporting indexes (status/date aggregations).
+adPaymentSchema.index({ status: 1, paidAt: -1 });
+
 export const AdPayment = mongoose.model('AdPayment', adPaymentSchema);

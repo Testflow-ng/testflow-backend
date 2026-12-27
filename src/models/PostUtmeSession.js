@@ -85,4 +85,7 @@ postUtmeSessionSchema.set('toJSON', {
   },
 });
 
+// Admin command centre reporting indexes (status/date aggregations).
+postUtmeSessionSchema.index({ status: 1, submittedAt: -1 });
+
 export const PostUtmeSession = mongoose.model('PostUtmeSession', postUtmeSessionSchema);
