@@ -28,4 +28,7 @@ verificationRequestSchema.set('toJSON', {
   },
 });
 
+// Admin command centre reporting indexes (status/date aggregations).
+verificationRequestSchema.index({ status: 1, createdAt: -1 });
+
 export const VerificationRequest = mongoose.model('VerificationRequest', verificationRequestSchema);

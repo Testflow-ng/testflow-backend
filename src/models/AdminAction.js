@@ -40,4 +40,8 @@ adminActionSchema.set('toJSON', {
   },
 });
 
+// Admin command centre reporting indexes (status/date aggregations).
+adminActionSchema.index({ tool: 1, createdAt: -1 });
+adminActionSchema.index({ actor: 1, createdAt: -1 });
+
 export const AdminAction = mongoose.model('AdminAction', adminActionSchema);

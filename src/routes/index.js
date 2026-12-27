@@ -17,6 +17,7 @@ import publicRoutes from './public.routes.js';
 import tenantRoutes from './tenant.routes.js';
 import adsRoutes from './ads.routes.js';
 import adminAdsRoutes from './adminAds.routes.js';
+import adminCommandRoutes from './adminCommand.routes.js';
 import everybodyRoutes from './everybody.routes.js';
 import everybodySubscriptionRoutes from './everybody.subscription.routes.js';
 import siteRoutes from './site.routes.js';
@@ -62,6 +63,7 @@ router.use('/notifications', notificationRoutes);
 // POST /api/webhooks/paystack.
 router.use('/webhooks', webhooksRoutes);
 router.use('/admin/ads', adminAdsRoutes); // before '/admin' so it is matched first
+router.use('/admin/command', adminCommandRoutes); // before '/admin' so it is matched first
 router.use('/admin', adminRoutes);
 router.use('/everybody', everybodyRoutes);
 router.use('/v1/everybody', everybodyRoutes);

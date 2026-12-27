@@ -62,4 +62,8 @@ subscriptionPaymentSchema.set('toJSON', {
   },
 });
 
+// Admin command centre reporting indexes (status/date aggregations).
+subscriptionPaymentSchema.index({ status: 1, paidAt: -1 });
+subscriptionPaymentSchema.index({ organization: 1, status: 1, paidAt: -1 });
+
 export const SubscriptionPayment = mongoose.model('SubscriptionPayment', subscriptionPaymentSchema);

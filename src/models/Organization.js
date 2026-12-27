@@ -52,4 +52,8 @@ organizationSchema.set('toJSON', {
   },
 });
 
+// Admin command centre reporting indexes (status/date aggregations).
+organizationSchema.index({ ownerUser: 1 });
+organizationSchema.index({ 'payout.status': 1, createdAt: -1 });
+
 export const Organization = mongoose.model('Organization', organizationSchema);

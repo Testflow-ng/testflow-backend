@@ -89,4 +89,9 @@ examSessionSchema.set('toJSON', {
   },
 });
 
+// Admin command centre reporting indexes (status/date aggregations).
+examSessionSchema.index({ status: 1, submittedAt: -1 });
+examSessionSchema.index({ subjectCode: 1, status: 1, submittedAt: -1 });
+examSessionSchema.index({ status: 1, createdAt: -1 });
+
 export const ExamSession = mongoose.model('ExamSession', examSessionSchema);

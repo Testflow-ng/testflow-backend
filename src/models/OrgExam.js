@@ -91,4 +91,7 @@ orgExamSchema.set('toJSON', {
   },
 });
 
+// Admin command centre reporting indexes (status/date aggregations).
+orgExamSchema.index({ status: 1, createdAt: -1 });
+
 export const OrgExam = mongoose.model('OrgExam', orgExamSchema);

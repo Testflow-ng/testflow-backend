@@ -61,4 +61,8 @@ orgPaymentSchema.set('toJSON', {
   },
 });
 
+// Admin command centre reporting indexes (status/date aggregations).
+orgPaymentSchema.index({ status: 1, paidAt: -1 });
+orgPaymentSchema.index({ organization: 1, status: 1, paidAt: -1 });
+
 export const OrgPayment = mongoose.model('OrgPayment', orgPaymentSchema);

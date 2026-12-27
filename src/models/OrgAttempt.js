@@ -112,4 +112,9 @@ orgAttemptSchema.set('toJSON', {
   },
 });
 
+// Admin command centre reporting indexes (status/date aggregations).
+orgAttemptSchema.index({ status: 1, submittedAt: -1 });
+orgAttemptSchema.index({ organization: 1, status: 1, submittedAt: -1 });
+orgAttemptSchema.index({ startedAt: -1 });
+
 export const OrgAttempt = mongoose.model('OrgAttempt', orgAttemptSchema);

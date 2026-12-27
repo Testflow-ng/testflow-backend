@@ -47,4 +47,7 @@ liveExamSchema.set('toJSON', {
   },
 });
 
+// Admin command centre reporting indexes (status/date aggregations).
+liveExamSchema.index({ status: 1, createdAt: -1 });
+
 export const LiveExam = mongoose.model('LiveExam', liveExamSchema);
