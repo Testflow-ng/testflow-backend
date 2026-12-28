@@ -622,25 +622,73 @@ export const bulkDeleteQuestions = asyncHandler(async (req, res) => {
   res.json({ message: `Successfully deleted ${result.deletedCount} questions.` });
 });
 
-export const bulkToggleQuestions = asyncHandler(async (req, res) => {
-  const { ids, isActive } = req.body;
-  if (!Array.isArray(ids) || ids.length === 0 || ids.length > 1000) {
-    throw new AppError(400, 'INVALID_INPUT', 'List of 1 to 1000 question IDs is required.');
-  }
+const OBJECT_ID_RE = /^[0-9a-fA-F]{24}$/;
+// Legacy rows without a status predate the review lifecycle and count as published.
+const PUBLISHED_OR_LEGACY = [{ status: 'published' }, { status: { $exists: false } }, { status: null }];
 
-  const result = await Question.updateMany(
-    { _id: { $in: ids } },
-    { $set: { isActive: !!isActive } }
-  );
+const parseBulkQuestionIds = (ids) => {
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > 1000 || !ids.every((id) => OBJECT_ID_RE.test(String(id)))) {
+    throw new AppError(400, 'INVALID_INPUT', 'List of 1 to 1000 valid question IDs is required.');
+  }
+  return [...new Set(ids.map(String))];
+};
+
+export const bulkToggleQuestions = asyncHandler(async (req, res) => {
+  const ids = parseBulkQuestionIds(req.body?.ids);
+  const isActive = !!req.body?.isActive;
+
+  // Activating must never make an unpublished question student-visible: only
+  // published (or legacy status-less) rows can be switched on. Switching off
+  // applies to every row. Publishing is the bulk-publish endpoint's job.
+  const filter = isActive ? { _id: { $in: ids }, $or: PUBLISHED_OR_LEGACY } : { _id: { $in: ids } };
+  const result = await Question.updateMany(filter, { $set: { isActive } });
+  const skipped = isActive ? ids.length - result.matchedCount : 0;
 
   await auditService.recordAction({
     actorId: req.user._id,
     action: 'BULK_TOGGLE_QUESTIONS',
-    metadata: { count: result.modifiedCount, isActive, ids },
+    metadata: { count: result.modifiedCount, isActive, skipped, ids },
     req
   });
 
-  res.json({ message: `Successfully updated ${result.modifiedCount} questions.` });
+  res.json({
+    message: `Successfully updated ${result.modifiedCount} questions.`,
+    updated: result.modifiedCount,
+    matched: result.matchedCount,
+    skipped,
+  });
+});
+
+export const bulkPublishQuestions = asyncHandler(async (req, res) => {
+  const ids = parseBulkQuestionIds(req.body?.ids);
+  const reviewedAt = new Date();
+
+  const result = await Question.updateMany(
+    { _id: { $in: ids } },
+    {
+      $set: {
+        status: 'published',
+        isActive: true,
+        reviewedBy: req.user._id,
+        reviewedAt,
+      },
+    }
+  );
+
+  await auditService.recordAction({
+    actorId: req.user._id,
+    action: 'BULK_PUBLISH_QUESTIONS',
+    metadata: { count: result.modifiedCount, matched: result.matchedCount, ids },
+    req
+  });
+
+  res.json({
+    message: `Successfully published ${result.modifiedCount} questions.`,
+    requested: ids.length,
+    matched: result.matchedCount,
+    published: result.modifiedCount,
+    notFound: ids.length - result.matchedCount,
+  });
 });
 
 export const getQuestionAnalytics = asyncHandler(async (req, res) => {

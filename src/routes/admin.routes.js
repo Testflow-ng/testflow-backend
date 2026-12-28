@@ -9,6 +9,7 @@ import { authorize } from '../middleware/authorize.js';
 import { validate } from '../middleware/validate.js';
 import { listFeedbackSchema, updateFeedbackSchema } from '../validators/feedback.schema.js';
 import { listQuestionFlagsSchema, updateQuestionFlagSchema } from '../validators/study.schema.js';
+import { bulkPublishQuestionsSchema } from '../validators/question.schema.js';
 
 const router = Router();
 
@@ -39,6 +40,7 @@ router.patch('/question-flags/:id', validate(updateQuestionFlagSchema), admin.up
 // Bulk Questions
 router.post('/questions/bulk-delete', admin.bulkDeleteQuestions);
 router.post('/questions/bulk-toggle', admin.bulkToggleQuestions);
+router.post('/questions/bulk-publish', validate(bulkPublishQuestionsSchema), admin.bulkPublishQuestions);
 
 // Data Retention
 router.get('/retention/overview', admin.getRetentionOverview);

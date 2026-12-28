@@ -23,6 +23,7 @@ const auditLogSchema = new mongoose.Schema(
         'REJECT_VERIFICATION',
         'BULK_DELETE_QUESTIONS',
         'BULK_TOGGLE_QUESTIONS',
+        'BULK_PUBLISH_QUESTIONS',
         'CREATE_SUBJECT',
         'DELETE_SUBJECT',
         'AD_APPROVE',

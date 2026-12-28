@@ -431,8 +431,20 @@ export const bulkDeleteQuestionsTool = async (actor, { ids }) => {
 };
 
 export const bulkToggleQuestionsTool = async (actor, { ids, isActive }) => {
-  const result = await Question.updateMany({ _id: { $in: ids } }, { $set: { isActive: Boolean(isActive) } });
-  const out = { updated: result.modifiedCount, isActive: Boolean(isActive), ids };
+  // Same guard as the admin endpoint: activating must never expose an
+  // unpublished question. Legacy rows without a status count as published.
+  const active = Boolean(isActive);
+  const filter = active
+    ? { _id: { $in: ids }, $or: [{ status: 'published' }, { status: { $exists: false } }, { status: null }] }
+    : { _id: { $in: ids } };
+  const result = await Question.updateMany(filter, { $set: { isActive: active } });
+  const out = {
+    updated: result.modifiedCount,
+    matched: result.matchedCount,
+    skipped: active ? ids.length - result.matchedCount : 0,
+    isActive: active,
+    ids,
+  };
   return { result: out, after: out };
 };
 

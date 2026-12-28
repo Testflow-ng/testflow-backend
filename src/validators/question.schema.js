@@ -3,6 +3,7 @@ import { z } from 'zod';
 const objectId = z.string().regex(/^[0-9a-fA-F]{24}$/, 'Invalid id');
 const options = z.array(z.string().trim().min(1).max(2000)).min(2).max(6);
 const difficulty = z.enum(['easy', 'medium', 'hard']);
+const questionStatus = z.enum(['draft', 'in_review', 'approved', 'published', 'rejected', 'archived']);
 const imageUrl = z.string().trim().max(2048).nullable().optional();
 const mediaFields = {
   stemImageUrl: imageUrl,
@@ -66,9 +67,18 @@ export const listQuestionsSchema = z.object({
     .object({
       subject: z.string().trim().max(24).optional(),
       difficulty: difficulty.optional(),
+      status: questionStatus.optional(),
       search: z.string().trim().max(100).optional(),
       page: z.coerce.number().int().min(1).optional(),
       limit: z.coerce.number().int().min(1).max(100).optional(),
+    })
+    .strict(),
+});
+
+export const bulkPublishQuestionsSchema = z.object({
+  body: z
+    .object({
+      ids: z.array(objectId).min(1).max(1000),
     })
     .strict(),
 });
