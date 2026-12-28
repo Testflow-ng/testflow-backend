@@ -3,6 +3,7 @@ import { Subject } from '../models/Subject.js';
 import { Question } from '../models/Question.js';
 import { ExamSession } from '../models/ExamSession.js';
 import { AppError } from '../utils/AppError.js';
+import { publishedQuestionFilter } from '../utils/publishedQuestion.js';
 
 /** List subjects (active by default), each annotated with its active question count. */
 export const listSubjects = async ({ includeInactive = false, level, department } = {}) => {
@@ -23,7 +24,7 @@ export const listSubjects = async ({ includeInactive = false, level, department 
   const subjects = await Subject.find(filter).sort({ code: 1 });
 
   const counts = await Question.aggregate([
-    { $match: { isActive: true } },
+    { $match: { ...publishedQuestionFilter } },
     { $group: { _id: '$subject', count: { $sum: 1 } } },
   ]);
   const countBySubject = new Map(counts.map((entry) => [String(entry._id), entry.count]));

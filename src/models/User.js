@@ -55,6 +55,11 @@ const userSchema = new mongoose.Schema(
 
     isEmailVerified: { type: Boolean, default: false },
 
+    // Platform suspension, set only by an admin toggle. Auth checks this on every session,
+    // login and refresh; it is never overloaded onto isEmailVerified again.
+    status: { type: String, enum: ['active', 'suspended'], default: 'active', index: true },
+    suspendedAt: { type: Date, default: null },
+
     // Hashed, single-use, expiring tokens (never store the plaintext token).
     emailVerifyTokenHash: { type: String, select: false },
     emailVerifyExpires: { type: Date, select: false },

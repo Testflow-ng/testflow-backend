@@ -16,6 +16,8 @@ import { ORG_REFRESH_COOKIE } from '../config/cookies.js';
 import { User } from '../models/User.js';
 import { OrgMembership } from '../models/OrgMembership.js';
 import { recordAction } from '../services/audit.service.js';
+import { assertNotSuspended } from '../utils/accountStatus.js';
+import { assertTenantRegistrationAllowed, ensureTenantMembership } from '../services/orgJoin.service.js';
 
 /**
  * The tenant site API: what the frontend calls when it is opened on an organisation's own address
@@ -239,11 +241,12 @@ export const paymentWebhook = asyncHandler(async (req, res) => {
   res.json(result);
 });
 
-/** POST /api/v1/public/auth/register — a new student of this organisation. */
+/** POST /api/v1/public/auth/register — invited students (or an explicitly open org) only. */
 export const register = asyncHandler(async (req, res) => {
+  await assertTenantRegistrationAllowed(req.tenant.org, req.body.email);
   const user = await identity.registerAccount({ product: 'student', ...req.body }, req);
   try {
-    await OrgMembership.create({ organization: req.tenant.org._id, user: user._id, role: 'student', status: 'active' });
+    await ensureTenantMembership(req.tenant.org, user);
   } catch (error) {
     // No half-made student: if the membership cannot be written, the account goes too.
     await user.deleteOne().catch(() => {});
@@ -260,7 +263,7 @@ export const register = asyncHandler(async (req, res) => {
 /** POST /api/v1/public/auth/login — only a student of this organisation. */
 export const login = asyncHandler(async (req, res) => {
   const { user } = await identity.loginAccount(req.body, req);
-  await googleAuth.joinOrg(req.tenant.org._id, user); // anyone may sign in; a suspended student is refused
+  await googleAuth.joinOrg(req.tenant.org, user); // member or invited only; removed stays removed
   setOrgCookies(res, user);
   res.json({ user });
 });
@@ -289,6 +292,7 @@ export const refresh = asyncHandler(async (req, res) => {
   if (!payload.org) throw fail();
   const user = await User.findById(payload.sub);
   if (!user) throw fail();
+  assertNotSuspended(user);
   setOrgCookies(res, user);
   res.json({ ok: true });
 });

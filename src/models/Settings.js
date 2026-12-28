@@ -5,9 +5,9 @@ const studentPlanSettingSchema = new mongoose.Schema(
     key: { type: String, required: true },
     name: { type: String, required: true },
     description: { type: String },
-    priceMinor: { type: Number, required: true },
+    priceMinor: { type: Number, required: true, min: 0 },
     currency: { type: String, default: 'NGN' },
-    durationDays: { type: Number, required: true },
+    durationDays: { type: Number, required: true, min: 1 },
     available: { type: Boolean, default: true },
     comingSoon: { type: Boolean, default: false },
   },
@@ -44,7 +44,7 @@ const settingsSchema = new mongoose.Schema(
     // Admin > Settings; false re-gates the shelf to the "Adding books" state.
     // This switch controls shelf availability, not access by subscription.
     isLibraryOpen: { type: Boolean, default: true },
-    postUtmePrice: { type: Number, default: 2000 }, // Example default
+    postUtmePrice: { type: Number, default: 2000, min: 0 }, // Example default
     paymentAccountNumber: { type: String, default: '1234567890' },
     paymentBankName: { type: String, default: 'Test Bank' },
     paymentAccountName: { type: String, default: 'Testflow Admin' },

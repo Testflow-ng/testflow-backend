@@ -5,6 +5,7 @@ import { User } from '../models/User.js';
 import { AppError } from '../utils/AppError.js';
 import { shuffle } from '../utils/shuffle.js';
 import { EXAM_CONFIG } from '../config/exam.js';
+import { publishedQuestionFilter } from '../utils/publishedQuestion.js';
 
 const OBJECT_ID = /^[0-9a-fA-F]{24}$/;
 
@@ -139,7 +140,7 @@ export const startSession = async (
     await existing.save();
   }
 
-  const query = { subject: subject._id, isActive: true };
+  const query = { subject: subject._id, ...publishedQuestionFilter };
   if (topicId) {
     query.topicId = topicId;
   }

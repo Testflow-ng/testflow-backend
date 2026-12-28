@@ -11,6 +11,7 @@ import { config } from '../config/env.js';
 import { publish } from './liveEvents.js';
 import { hasEntitlement } from './studentPlan.service.js';
 import { notifyLiveCbtInvite } from './notification.service.js';
+import { publishedQuestionFilter } from '../utils/publishedQuestion.js';
 
 const OBJECT_ID = /^[0-9a-fA-F]{24}$/;
 const SHARE_CODE = /^[A-Za-z2-9]{6,16}$/;
@@ -92,7 +93,7 @@ export const createExam = async (hostId, input) => {
 
   let questionIds = null;
   if (input.questionIds?.length) {
-    const found = await Question.countDocuments({ _id: { $in: input.questionIds }, isActive: true });
+    const found = await Question.countDocuments({ _id: { $in: input.questionIds }, ...publishedQuestionFilter });
     if (found !== input.questionIds.length) {
       throw new AppError(404, 'QUESTION_NOT_FOUND', 'One or more selected questions do not exist.');
     }
@@ -104,7 +105,7 @@ export const createExam = async (hostId, input) => {
     ? questionIds.length
     : await Question.countDocuments({
         ...(subject ? { subject: subject._id } : {}),
-        isActive: true,
+        ...publishedQuestionFilter,
         ...(input.difficulty && input.difficulty !== 'mixed' ? { difficulty: input.difficulty } : {}),
       });
   if (poolSize === 0) {
@@ -313,9 +314,9 @@ export const approveAll = async (hostId, shareCode) => {
 
 const samplePool = async (exam) => {
   if (exam.questionIds?.length) {
-    return Question.find({ _id: { $in: exam.questionIds }, isActive: true }).lean();
+    return Question.find({ _id: { $in: exam.questionIds }, ...publishedQuestionFilter }).lean();
   }
-  const query = { isActive: true };
+  const query = { ...publishedQuestionFilter };
   if (exam.subject) query.subject = exam.subject;
   if (exam.difficulty && exam.difficulty !== 'mixed') query.difficulty = exam.difficulty;
   return Question.aggregate([{ $match: query }, { $sample: { size: exam.numQuestions } }]);

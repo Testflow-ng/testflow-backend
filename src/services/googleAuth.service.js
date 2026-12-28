@@ -4,10 +4,11 @@ import { config } from '../config/env.js';
 import { AuthCode } from '../models/AuthCode.js';
 import { User } from '../models/User.js';
 import { OauthConsent } from '../models/OauthConsent.js';
-import { OrgMembership } from '../models/OrgMembership.js';
 import { AppError } from '../utils/AppError.js';
 import { findSiteByHostname } from './orgSite.service.js';
 import { recordAction } from './audit.service.js';
+import { ensureTenantMembership } from './orgJoin.service.js';
+import { assertNotSuspended } from '../utils/accountStatus.js';
 
 const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
@@ -139,6 +140,7 @@ export const userFromProfile = async ({ email, fullName, avatarUrl }, req) => {
     user.avatarUrl = avatarUrl;
     await user.save();
   }
+  assertNotSuspended(user);
   return user;
 };
 
@@ -170,22 +172,13 @@ export const completeHandoff = async ({ code, org, host }, req) => {
   if (!doc || doc.redirectUri !== host) throw new AppError(400, 'INVALID_GRANT', 'This sign-in link has expired. Start again.');
   const user = await User.findById(doc.user).select('+tokenVersion');
   if (!user) throw new AppError(400, 'INVALID_GRANT', 'This sign-in link has expired. Start again.');
-  await joinOrg(org._id, user);
+  await joinOrg(org, user);
   await recordAction({ actorId: user._id, action: 'TENANT_GOOGLE_LOGIN', targetId: org._id, targetType: 'Organization', req });
   return user;
 };
 
-/** Make the person a student of the organisation, unless the organisation suspended them. */
-export const joinOrg = async (orgId, user) => {
-  const existing = await OrgMembership.findOne({ organization: orgId, user: user._id });
-  if (existing) {
-    if (existing.status === 'suspended') throw new AppError(403, 'ACCOUNT_SUSPENDED', 'Your access to this organisation has been suspended. Contact them for help.');
-    if (existing.status === 'active') return existing;
-    existing.status = 'active';
-    return existing.save();
-  }
-  return OrgMembership.create({ organization: orgId, user: user._id, role: 'student', status: 'active' });
-};
+/** Sign-in resolves through the join gate: member, invited, or explicitly open org only. */
+export const joinOrg = async (orgOrId, user) => ensureTenantMembership(orgOrId, user);
 
 const TESTFLOW_CLIENT = 'testflow-everyone';
 
@@ -220,7 +213,7 @@ export const completeTestflow = async ({ code, codeVerifier, redirectUri, org },
   const doc = await redeemCode({ code, codeVerifier, clientId: TESTFLOW_CLIENT, redirectUri });
   const user = await User.findById(doc.user).select('+tokenVersion');
   if (!user) throw new AppError(400, 'INVALID_GRANT', 'This sign-in link has expired. Start again.');
-  await joinOrg(org._id, user);
+  await joinOrg(org, user);
   await recordAction({ actorId: user._id, action: 'TENANT_GOOGLE_LOGIN', targetId: org._id, targetType: 'Organization', metadata: { via: 'testflow' }, req });
   return user;
 };

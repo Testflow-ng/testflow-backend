@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { Organization } from '../models/Organization.js';
 import { OrgMembership } from '../models/OrgMembership.js';
 import { OrgInvitation } from '../models/OrgInvitation.js';
+import { OrgDomain } from '../models/OrgDomain.js';
 import { Subscription } from '../models/Subscription.js';
 import { payoutMode } from '../config/payoutMode.js';
 import { AppError } from '../utils/AppError.js';
@@ -15,6 +16,7 @@ import { RESERVED_SLUGS } from '../validators/everybody.schema.js';
 import { entitlementsFor, ensureFreeSubscription } from './entitlements.js';
 import { grantTrialIfEligible } from './orgTrial.service.js';
 import { ensureOwnerMembership, ORG_STAFF_ROLES } from './orgMembership.service.js';
+import { assertStudentCap } from './orgJoin.service.js';
 export { entitlementsFor, ensureFreeSubscription };
 
 
@@ -38,6 +40,7 @@ export const orgView = (org) => ({
   name: org.name,
   slug: org.slug,
   status: org.status,
+  joinPolicy: org.joinPolicy ?? 'invite_only',
   contactEmail: org.contactEmail ?? null,
   timezone: org.timezone ?? null,
   payout: {
@@ -87,6 +90,11 @@ export const createOrganization = async (user, { name, slug, contactEmail, timez
   const finalSlug = (slug ?? slugify(name)).toLowerCase();
   if (RESERVED_SLUGS.includes(finalSlug)) {
     throw new AppError(409, 'SUBDOMAIN_RESERVED', 'That subdomain is reserved.');
+  }
+  // Slugs and claimed subdomains share one namespace.
+  const claimed = await OrgDomain.exists({ hostname: `${finalSlug}.testflow.com.ng`, status: { $ne: 'removed' } });
+  if (claimed) {
+    throw new AppError(409, 'SUBDOMAIN_TAKEN', 'That subdomain is already taken.');
   }
   let org;
   try {
@@ -143,11 +151,12 @@ export const listMyOrganizations = async (userId, { page = 1, limit = 20 } = {})
   };
 };
 
-export const updateOrganization = async (org, { name, contactEmail, timezone }, req) => {
+export const updateOrganization = async (org, { name, contactEmail, timezone, joinPolicy }, req) => {
   const patch = {};
   if (name !== undefined) patch.name = name.trim();
   if (contactEmail !== undefined) patch.contactEmail = contactEmail;
   if (timezone !== undefined) patch.timezone = timezone;
+  if (joinPolicy !== undefined) patch.joinPolicy = joinPolicy;
   if (!Object.keys(patch).length) return org;
   const updated = await Organization.findOneAndUpdate(
     { _id: org._id, status: { $ne: 'closed' } }, { $set: patch }, { new: true, runValidators: true },
@@ -219,6 +228,10 @@ export const updateMember = async (org, caller, memberId, { role, status }, req)
   const patch = {};
   if (role !== undefined) patch.role = role;
   if (status !== undefined) patch.status = status;
+  // Staff reinstating a student still counts against the plan cap.
+  if (status === 'active' && target.status !== 'active' && (role ?? target.role) === 'student') {
+    await assertStudentCap(org._id);
+  }
   const updated = await OrgMembership.findOneAndUpdate(
     { _id: memberId, organization: org._id }, { $set: patch }, { new: true, runValidators: true },
   ).lean();
@@ -245,6 +258,7 @@ export const acceptInvitation = async (user, token, req) => {
   if (!timingSafeEqual(userEmail, String(invitation.email).toLowerCase())) {
     throw new AppError(403, 'INVITATION_INVALID', 'That invitation was sent to a different email address.');
   }
+  if (invitation.role === 'student') await assertStudentCap(invitation.organization);
   let membership;
   try {
     membership = await OrgMembership.create({

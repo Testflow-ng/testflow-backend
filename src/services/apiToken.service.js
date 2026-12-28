@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { ApiToken, API_TOKEN_SCOPES, ELEVATED_API_TOKEN_SCOPES } from '../models/ApiToken.js';
 import { User } from '../models/User.js';
 import { AppError } from '../utils/AppError.js';
+import { isSuspended } from '../utils/accountStatus.js';
 
 const hashToken = (token) => crypto.createHash('sha256').update(token).digest('hex');
 
@@ -67,7 +68,7 @@ export const verifyApiToken = async (raw) => {
   if (!doc || doc.revokedAt) return null;
   if (doc.expiresAt && doc.expiresAt.getTime() <= Date.now()) return null;
   const user = await User.findById(doc.owner).select('+role');
-  if (!user || !['admin', 'super_admin'].includes(user.role)) return null;
+  if (!user || isSuspended(user) || !['admin', 'super_admin'].includes(user.role)) return null;
   doc.lastUsedAt = new Date();
   await doc.save().catch(() => {});
   return { apiToken: doc, user };

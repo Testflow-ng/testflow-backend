@@ -10,6 +10,7 @@ import { verifyPkce } from '../utils/pkce.js';
 import { signAccessToken } from './token.service.js';
 import { recordAction } from './audit.service.js';
 import { accountPayload } from './identity.service.js';
+import { assertNotSuspended } from '../utils/accountStatus.js';
 
 const CODE_TTL_MS = 2 * 60 * 1000;
 const clientsSchema = z.array(z.object({ id: z.string().min(1).max(60), redirectUris: z.array(z.string().url()).min(1) }));
@@ -110,6 +111,7 @@ export const exchangeCode = async (params, req) => {
   const invalid = () => bad('INVALID_GRANT', 'The authorization code is invalid, expired or already used.');
   const user = await User.findById(doc.user).select('+tokenVersion');
   if (!user) throw invalid();
+  assertNotSuspended(user);
   const activeProduct = defaultActiveProduct(user, doc.product);
   const accessToken = signAccessToken(user, activeProduct, { cid: clientId });
   const { exp, iat } = jwt.decode(accessToken);

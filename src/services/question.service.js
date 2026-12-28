@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { Question } from '../models/Question.js';
 import { Subject } from '../models/Subject.js';
 import { AppError } from '../utils/AppError.js';
+import { publishedQuestionFilter } from '../utils/publishedQuestion.js';
 
 const OBJECT_ID = /^[0-9a-fA-F]{24}$/;
 
@@ -123,7 +124,7 @@ export const listSubjectTopics = async (subjectId) => {
     {
       $match: {
         subject: new mongoose.Types.ObjectId(subjectId),
-        isActive: true
+        ...publishedQuestionFilter
       }
     },
     {

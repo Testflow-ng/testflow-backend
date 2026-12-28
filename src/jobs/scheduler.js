@@ -4,6 +4,7 @@ import { runLifecycle } from './lifecycle.job.js';
 import { runRetention } from './retention.job.js';
 import { runSubscriptionReminderJob } from './subscriptionReminder.job.js';
 import { runDataRetentionJob } from './dataRetention.job.js';
+import { runSubscriptionLifecycleJob } from './subscriptionLifecycle.job.js';
 
 const timers = [];
 
@@ -30,8 +31,12 @@ export const startSubscriptionScheduler = () => {
   timers.push(setInterval(safe(runSubscriptionReminderJob, 'subscription-expiry-reminder'), 60 * 60 * 1000));
   // Initial check 15 seconds after server startup
   timers.push(setTimeout(safe(runSubscriptionReminderJob, 'subscription-expiry-reminder'), 15_000));
+  // Lifecycle transitions (active -> past_due -> expired, scheduled downgrades) hourly under
+  // a lease lock; first pass shortly after boot catches anything missed while down.
+  timers.push(setInterval(safe(runSubscriptionLifecycleJob, 'subscription-lifecycle'), 60 * 60 * 1000));
+  timers.push(setTimeout(safe(runSubscriptionLifecycleJob, 'subscription-lifecycle'), 20_000));
   timers.forEach((t) => t.unref());
-  logger.info('Subscription reminder scheduler started (frequency: 1h)');
+  logger.info('Subscription scheduler started (reminders + lifecycle: 1h)');
 };
 
 export const startDataRetentionScheduler = () => {

@@ -5,6 +5,7 @@ import { User } from '../models/User.js';
 import { Settings } from '../models/Settings.js';
 import { AppError } from '../utils/AppError.js';
 import { shuffle } from '../utils/shuffle.js';
+import { publishedQuestionFilter } from '../utils/publishedQuestion.js';
 
 const OBJECT_ID = /^[0-9a-fA-F]{24}$/;
 
@@ -135,7 +136,7 @@ export const startSession = async (studentId, { subjects: subjectRefs }) => {
   const allQuestions = [];
   for (const subject of subjects) {
     const sampled = await Question.aggregate([
-      { $match: { subject: subject._id, isActive: true } },
+      { $match: { subject: subject._id, ...publishedQuestionFilter } },
       { $sample: { size: 10 } }
     ]);
 

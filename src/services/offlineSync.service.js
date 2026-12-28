@@ -5,6 +5,7 @@ import { Question } from '../models/Question.js';
 import { Subject } from '../models/Subject.js';
 import { User } from '../models/User.js';
 import { AppError } from '../utils/AppError.js';
+import { publishedQuestionFilter } from '../utils/publishedQuestion.js';
 
 /**
  * The three endpoints behind the phone's offline-first store:
@@ -34,7 +35,7 @@ const summary = (s) => ({
 /** Changes when any active question in the subject is added, edited or retired. */
 const bankVersion = async (subjectId) => {
   const [row] = await Question.aggregate([
-    { $match: { subject: subjectId, isActive: true } },
+    { $match: { subject: subjectId, ...publishedQuestionFilter } },
     { $group: { _id: null, count: { $sum: 1 }, latest: { $max: '$updatedAt' } } },
   ]);
   const count = row?.count ?? 0;
@@ -57,7 +58,7 @@ export const questionBank = async (studentId, subjectId, { meta = false } = {}) 
   const stamp = await bankVersion(subject._id);
   if (meta) return { bank: stamp };
 
-  const questions = await Question.find({ subject: subject._id, isActive: true })
+  const questions = await Question.find({ subject: subject._id, ...publishedQuestionFilter })
     .select('stem options correctIndex explanation topicId topic')
     .sort({ _id: 1 })
     .lean();
@@ -120,7 +121,12 @@ export const uploadOfflineAttempt = async (studentId, body, now = new Date()) =>
     throw new AppError(422, 'UNKNOWN_QUESTION', 'This paper has a question we do not know.');
   }
   // Retired questions still count: the student downloaded them in good faith.
-  const found = await Question.find({ _id: { $in: ids }, subject: subject._id })
+  // Unpublished ones never count: they were never downloadable.
+  const found = await Question.find({
+    _id: { $in: ids },
+    subject: subject._id,
+    $or: [{ status: 'published' }, { status: { $exists: false } }, { status: null }],
+  })
     .select('stem options correctIndex explanation topic')
     .lean();
   if (found.length !== ids.length) {

@@ -57,6 +57,10 @@ describe('Everybody — the organisation adds its students (integration)', { ski
     assert.equal((await c.call('POST', '/api/auth/login', { email, password: pw })).status, 200);
     const org = await c.call('POST', '/api/v1/everybody/organizations', { name: `Academy ${uniq()}` });
     assert.equal(org.status, 201, JSON.stringify(org.json));
+    // These flows exercise an explicitly open organisation; the invite-only default and
+    // removed/cap gates are covered by p0Batch1.integration.test.js.
+    const { Organization } = await import('../src/models/Organization.js');
+    await Organization.updateOne({ _id: org.json.organization.id }, { $set: { joinPolicy: 'open' } });
     return { c, orgId: org.json.organization.id, slug: org.json.organization.slug };
   };
 
@@ -78,7 +82,7 @@ describe('Everybody — the organisation adds its students (integration)', { ski
     await m.mongoose.disconnect();
   });
 
-  it('anyone can sign up on an organisation site; the organisation can suspend and reinstate them', async () => {
+  it('anyone can sign up on an open organisation site; the organisation can suspend and reinstate them', async () => {
     const { c, orgId, slug } = await ownerWithOrg();
     const t = client({ 'X-Tenant-Host': `${slug}.testflow.com.ng` });
     const email = `w${uniq()}@t.test`;

@@ -71,7 +71,7 @@ export const attachLiveCbtSocket = (server) => {
       if (!token) throw new Error('Missing token.');
       const payload = verifyAccessToken(token);
       const user = await User.findById(payload.sub).select('+tokenVersion').lean();
-      if (!user || (user.tokenVersion ?? 0) !== payload.tv) throw new Error('Stale token.');
+      if (!user || user.status === 'suspended' || (user.tokenVersion ?? 0) !== payload.tv) throw new Error('Stale token.');
       userId = String(user._id);
     } catch {
       ws.close(4401, 'Authentication required.');
