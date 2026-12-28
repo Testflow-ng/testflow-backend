@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { snapshotMediaFields } from '../utils/questionGroups.js';
 
 const liveQuestionSchema = new mongoose.Schema(
   {
@@ -7,6 +8,7 @@ const liveQuestionSchema = new mongoose.Schema(
     options: { type: [String], required: true },
     correctOption: { type: Number, required: true },
     explanation: { type: String },
+    ...snapshotMediaFields(),
     selectedOption: { type: Number, default: null },
   },
   { _id: false },
@@ -59,6 +61,7 @@ liveParticipantSchema.set('toJSON', {
       ret.questions.forEach((question) => {
         delete question.correctOption;
         delete question.explanation;
+        delete question.explanationImageUrl;
       });
     }
     return ret;

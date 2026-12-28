@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { DEFAULT_INTEGRITY, FOCUS_LOSS_EVENT_TYPES } from '../config/examIntegrity.js';
 import { integritySchema } from './OrgExam.js';
+import { questionMediaFields } from '../utils/questionGroups.js';
 
 export const ORG_ATTEMPT_STATUSES = Object.freeze(['in_progress', 'submitted', 'timed_out']);
 
@@ -40,11 +41,10 @@ const snapshotQuestionSchema = new mongoose.Schema(
   {
     question: { type: mongoose.Schema.Types.ObjectId, ref: 'OrgQuestion', required: true },
     stem: { type: String, required: true },
-    stemImageUrl: { type: String, trim: true, default: null },
     options: { type: [optionSchema], default: [] },
     correctIndex: { type: Number, required: true },
     explanation: { type: String, default: '' },
-    explanationImageUrl: { type: String, trim: true, default: null },
+    ...questionMediaFields(),
     topic: { type: String, trim: true, default: '' },
   },
   { _id: false },

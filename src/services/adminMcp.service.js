@@ -39,6 +39,10 @@ const questionView = (q) => ({
   id: String(q._id), subject: q.subject?.code ?? String(q.subject),
   subjectTitle: q.subject?.title ?? undefined,
   stem: q.stem, options: q.options, correctIndex: q.correctIndex,
+  stemImageUrl: q.stemImageUrl ?? null, optionImageUrls: q.optionImageUrls ?? [],
+  explanationImageUrl: q.explanationImageUrl ?? null,
+  passageText: q.passageText ?? null, passageImageUrl: q.passageImageUrl ?? null,
+  groupId: q.groupId ?? null, groupOrder: q.groupOrder ?? 0,
   explanation: q.explanation ?? '', topicId: q.topicId ?? null, topic: q.topic ?? null,
   subtopic: q.subtopic ?? null, difficulty: q.difficulty, status: q.status ?? 'published',
   isActive: Boolean(q.isActive), sourcePages: q.sourcePages ?? null,
@@ -222,6 +226,10 @@ export const createQuestionDraftBatch = async (actor, { subjectCode, sourceBookI
     if (existing) { duplicates += 1; continue; }
     docs.push({
       subject: subject._id, stem: q.stem, options: q.options, correctIndex: q.correctIndex,
+      stemImageUrl: q.stemImageUrl ?? null, optionImageUrls: q.optionImageUrls ?? [],
+      explanationImageUrl: q.explanationImageUrl ?? null,
+      passageText: q.passageText ?? null, passageImageUrl: q.passageImageUrl ?? null,
+      groupId: q.groupId ?? null, groupOrder: q.groupOrder ?? 0,
       explanation: q.explanation, topicId: q.topicId, topic: q.topic, subtopic: q.subtopic,
       difficulty: q.difficulty ?? 'medium', status: 'draft', isActive: false,
       sourceBatch: batch._id, sourceBook: sourceBookId, sourcePages: q.sourcePages ?? pageRange,

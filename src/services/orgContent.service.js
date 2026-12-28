@@ -334,6 +334,10 @@ export const toAttemptAdminView = (attempt) => {
         correctIndex: question.correctIndex,
         explanation: question.explanation ?? '',
         explanationImageUrl: question.explanationImageUrl ?? null,
+        passageText: question.passageText ?? null,
+        passageImageUrl: question.passageImageUrl ?? null,
+        groupId: question.groupId ?? null,
+        groupOrder: question.groupOrder ?? 0,
         topic: question.topic ?? '',
         selectedIndex: answer?.selectedIndex ?? null,
         correct: Boolean(answer?.correct),
@@ -573,6 +577,10 @@ export const toQuestionView = (q) => ({
   difficulty: q.difficulty ?? 'medium',
   explanation: q.explanation ?? '',
   explanationImageUrl: q.explanationImageUrl ?? null,
+  passageText: q.passageText ?? null,
+  passageImageUrl: q.passageImageUrl ?? null,
+  groupId: q.groupId ?? null,
+  groupOrder: q.groupOrder ?? 0,
   createdAt: q.createdAt ?? null,
 });
 
@@ -620,6 +628,10 @@ const questionDoc = (body) => {
   if (body.difficulty !== undefined) doc.difficulty = body.difficulty;
   if (body.explanation !== undefined) doc.explanation = body.explanation;
   if (body.explanationImageUrl !== undefined) doc.explanationImageUrl = body.explanationImageUrl;
+  if (body.passageText !== undefined) doc.passageText = body.passageText?.trim() || null;
+  if (body.passageImageUrl !== undefined) doc.passageImageUrl = body.passageImageUrl || null;
+  if (body.groupId !== undefined) doc.groupId = body.groupId?.trim() || null;
+  if (body.groupOrder !== undefined) doc.groupOrder = body.groupOrder;
   return doc;
 };
 
@@ -684,7 +696,7 @@ export const updateQuestion = async (orgId, questionId, body) => {
     correctIndex: body.correctIndex ?? existing.correctIndex,
   });
   // Content edits are a paper change for any published, already-sat exam using it.
-  const CONTENT_FIELDS = ['stem', 'options', 'optionImages', 'correctIndex', 'stemImageUrl', 'explanation', 'explanationImageUrl'];
+  const CONTENT_FIELDS = ['stem', 'options', 'optionImages', 'correctIndex', 'stemImageUrl', 'explanation', 'explanationImageUrl', 'passageText', 'passageImageUrl', 'groupId', 'groupOrder'];
   if (CONTENT_FIELDS.some((key) => body[key] !== undefined)) {
     const locked = await lockedQuestionIds(orgId, [questionId]);
     if (locked.has(String(questionId))) {

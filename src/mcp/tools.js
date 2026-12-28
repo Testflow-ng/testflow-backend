@@ -16,6 +16,21 @@ const jsonSchema = (properties, required = []) => ({
 const str = { type: 'string' };
 const num = { type: 'number' };
 const bool = { type: 'boolean' };
+// Image/passage/group fields accepted by every question write tool. Passage
+// sets share groupId with groupOrder 0..n; sampling keeps them together.
+const mediaZod = {
+  stemImageUrl: z.string().trim().max(2048).nullable().optional(),
+  optionImageUrls: z.array(z.string().trim().max(2048).nullable()).max(6).optional(),
+  explanationImageUrl: z.string().trim().max(2048).nullable().optional(),
+  passageText: z.string().trim().max(20000).nullable().optional(),
+  passageImageUrl: z.string().trim().max(2048).nullable().optional(),
+  groupId: z.string().trim().max(80).nullable().optional(),
+  groupOrder: z.number().int().min(0).max(999).optional(),
+};
+const mediaJson = {
+  stemImageUrl: str, optionImageUrls: { type: 'array' }, explanationImageUrl: str,
+  passageText: str, passageImageUrl: str, groupId: str, groupOrder: num,
+};
 
 /**
  * Tool registry. `scope` is enforced server-side from the API token; the
@@ -62,7 +77,7 @@ export const TOOLS = [
   },
   {
     name: 'testflow_create_question_draft_batch', scope: 'questions:draft', write: true,
-    description: 'Create generated questions as a draft batch for review. Never publishes. Requires idempotencyKey.',
+    description: 'Create generated questions as a draft batch for review. Never publishes. Questions may carry stemImageUrl, optionImageUrls (parallel to options), explanationImageUrl, passageText/passageImageUrl and groupId/groupOrder for passage sets. Requires idempotencyKey.',
     inputSchema: jsonSchema({ subjectCode: str, sourceName: str, pageRange: str, questions: { type: 'array' }, idempotencyKey: str }, ['subjectCode', 'questions', 'idempotencyKey']),
     schema: z.object({
       subjectCode: z.string().trim().min(1).max(24),
@@ -78,6 +93,7 @@ export const TOOLS = [
         subtopic: z.string().trim().max(160).optional(),
         difficulty: z.enum(['easy', 'medium', 'hard']).optional(),
         sourcePages: z.string().trim().max(80).optional(),
+        ...mediaZod,
       }).strict().refine((q) => q.correctIndex < q.options.length, 'correctIndex must reference a valid option')
         .refine((q) => new Set(q.options.map((o) => o.trim())).size === q.options.length, 'options must be distinct'))
         .min(1).max(200),
@@ -175,22 +191,22 @@ export const TOOLS = [
   {
     name: 'testflow_create_question', scope: 'questions:publish', write: true, targetType: 'Question',
     description: 'Create a live question directly (publish scope). Use draft batch for generated questions. Requires idempotencyKey.',
-    inputSchema: jsonSchema({ subject: str, stem: str, options: { type: 'array', items: str }, correctIndex: num, explanation: str, topic: str, difficulty: str, isActive: bool, idempotencyKey: str }, ['subject', 'stem', 'options', 'correctIndex', 'idempotencyKey']),
-    schema: z.object({ subject: z.string().trim().min(1).max(50), topicId: z.string().trim().max(20).optional(), topic: z.string().trim().max(160).optional(), subtopic: z.string().trim().max(160).optional(), stem: z.string().trim().min(1).max(5000), options: z.array(z.string().trim().min(1).max(2000)).min(2).max(6), correctIndex: z.number().int().min(0), explanation: z.string().trim().max(5000).optional(), difficulty: z.enum(['easy', 'medium', 'hard']).optional(), isActive: z.boolean().optional(), status: z.enum(['draft', 'in_review', 'approved', 'published', 'rejected', 'archived']).optional(), idempotencyKey }).strict(),
+    inputSchema: jsonSchema({ subject: str, stem: str, options: { type: 'array', items: str }, correctIndex: num, explanation: str, topic: str, difficulty: str, isActive: bool, ...mediaJson, idempotencyKey: str }, ['subject', 'stem', 'options', 'correctIndex', 'idempotencyKey']),
+    schema: z.object({ subject: z.string().trim().min(1).max(50), topicId: z.string().trim().max(20).optional(), topic: z.string().trim().max(160).optional(), subtopic: z.string().trim().max(160).optional(), stem: z.string().trim().min(1).max(5000), options: z.array(z.string().trim().min(1).max(2000)).min(2).max(6), correctIndex: z.number().int().min(0), explanation: z.string().trim().max(5000).optional(), ...mediaZod, difficulty: z.enum(['easy', 'medium', 'hard']).optional(), isActive: z.boolean().optional(), status: z.enum(['draft', 'in_review', 'approved', 'published', 'rejected', 'archived']).optional(), idempotencyKey }).strict(),
     run: (a, ctx) => svc.createQuestionTool(ctx.user, a),
   },
   {
     name: 'testflow_bulk_create_questions', scope: 'questions:publish', write: true, targetType: 'Question',
     description: 'Bulk-create live questions (publish scope, max 500). Requires idempotencyKey.',
     inputSchema: jsonSchema({ questions: { type: 'array' }, idempotencyKey: str }, ['questions', 'idempotencyKey']),
-    schema: z.object({ questions: z.array(z.object({ subject: z.string().trim().min(1).max(50), topicId: z.string().trim().max(20).optional(), topic: z.string().trim().max(160).optional(), subtopic: z.string().trim().max(160).optional(), stem: z.string().trim().min(1).max(5000), options: z.array(z.string().trim().min(1).max(2000)).min(2).max(6), correctIndex: z.number().int().min(0), explanation: z.string().trim().max(5000).optional(), difficulty: z.enum(['easy', 'medium', 'hard']).optional(), isActive: z.boolean().optional() }).strict()).min(1).max(500), idempotencyKey }).strict(),
+    schema: z.object({ questions: z.array(z.object({ subject: z.string().trim().min(1).max(50), topicId: z.string().trim().max(20).optional(), topic: z.string().trim().max(160).optional(), subtopic: z.string().trim().max(160).optional(), stem: z.string().trim().min(1).max(5000), options: z.array(z.string().trim().min(1).max(2000)).min(2).max(6), correctIndex: z.number().int().min(0), explanation: z.string().trim().max(5000).optional(), ...mediaZod, difficulty: z.enum(['easy', 'medium', 'hard']).optional(), isActive: z.boolean().optional() }).strict()).min(1).max(500), idempotencyKey }).strict(),
     run: (a, ctx) => svc.bulkCreateQuestionsTool(ctx.user, a),
   },
   {
     name: 'testflow_update_question', scope: 'questions:publish', write: true, targetType: 'Question',
     description: 'Update a question, including status/isActive (approve, publish, archive). Requires idempotencyKey.',
-    inputSchema: jsonSchema({ id: str, stem: str, options: { type: 'array', items: str }, correctIndex: num, explanation: str, topic: str, difficulty: str, isActive: bool, status: str, idempotencyKey: str }, ['id', 'idempotencyKey']),
-    schema: z.object({ id, stem: z.string().trim().min(1).max(5000).optional(), options: z.array(z.string().trim().min(1).max(2000)).min(2).max(6).optional(), correctIndex: z.number().int().min(0).optional(), explanation: z.string().trim().max(5000).optional(), topic: z.string().trim().max(160).optional(), subtopic: z.string().trim().max(160).optional(), difficulty: z.enum(['easy', 'medium', 'hard']).optional(), isActive: z.boolean().optional(), status: z.enum(['draft', 'in_review', 'approved', 'published', 'rejected', 'archived']).optional(), idempotencyKey }).strict(),
+    inputSchema: jsonSchema({ id: str, stem: str, options: { type: 'array', items: str }, correctIndex: num, explanation: str, topic: str, difficulty: str, isActive: bool, status: str, ...mediaJson, idempotencyKey: str }, ['id', 'idempotencyKey']),
+    schema: z.object({ id, stem: z.string().trim().min(1).max(5000).optional(), options: z.array(z.string().trim().min(1).max(2000)).min(2).max(6).optional(), correctIndex: z.number().int().min(0).optional(), explanation: z.string().trim().max(5000).optional(), ...mediaZod, topic: z.string().trim().max(160).optional(), subtopic: z.string().trim().max(160).optional(), difficulty: z.enum(['easy', 'medium', 'hard']).optional(), isActive: z.boolean().optional(), status: z.enum(['draft', 'in_review', 'approved', 'published', 'rejected', 'archived']).optional(), idempotencyKey }).strict(),
     run: (a, ctx) => svc.updateQuestionTool(ctx.user, a),
   },
   {

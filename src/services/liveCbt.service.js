@@ -12,6 +12,7 @@ import { publish } from './liveEvents.js';
 import { hasEntitlement } from './studentPlan.service.js';
 import { notifyLiveCbtInvite } from './notification.service.js';
 import { publishedQuestionFilter } from '../utils/publishedQuestion.js';
+import { mediaSnapshot, mediaView, selectGrouped, shuffleGrouped } from '../utils/questionGroups.js';
 
 const OBJECT_ID = /^[0-9a-fA-F]{24}$/;
 const SHARE_CODE = /^[A-Za-z2-9]{6,16}$/;
@@ -319,24 +320,30 @@ const samplePool = async (exam) => {
   const query = { ...publishedQuestionFilter };
   if (exam.subject) query.subject = exam.subject;
   if (exam.difficulty && exam.difficulty !== 'mixed') query.difficulty = exam.difficulty;
-  return Question.aggregate([{ $match: query }, { $sample: { size: exam.numQuestions } }]);
+  // Whole pool (group-aware pick happens in buildSnapshot); banks are subject-sized.
+  return Question.find(query).lean();
 };
 
 const buildSnapshot = (pool, exam) => {
-  const picked = shuffle([...pool]).slice(0, exam.numQuestions);
-  const ordered = exam.shuffleQuestions ? shuffle(picked) : picked;
+  // Explicit question lists keep the host's set; sampled papers never split a
+  // passage group. Either way group members stay together in groupOrder.
+  const picked = selectGrouped(pool, exam.numQuestions);
+  const ordered = exam.shuffleQuestions ? shuffleGrouped(picked) : picked;
   return ordered.map((q) => {
     let options = [...q.options];
+    let optionOrder = options.map((_, i) => i);
     let correctOption = q.correctIndex;
     if (exam.shuffleOptions) {
       const tagged = shuffle(options.map((option, i) => ({ option, i })));
       options = tagged.map((entry) => entry.option);
+      optionOrder = tagged.map((entry) => entry.i);
       correctOption = tagged.findIndex((entry) => entry.i === q.correctIndex);
     }
     return {
       question: q._id,
       stem: q.stem,
       options,
+      ...mediaSnapshot(q, optionOrder),
       correctOption,
       explanation: q.explanation,
       selectedOption: null,
@@ -512,6 +519,7 @@ const toExamView = (exam, participant) => ({
     index,
     stem: q.stem,
     options: q.options,
+    ...mediaView(q),
     selectedOption: q.selectedOption,
   })),
 });
@@ -669,6 +677,7 @@ const toCorrectionView = (exam, participant) => {
           index,
           stem: q.stem,
           options: q.options,
+          ...mediaView(q, { includeExplanation: true }),
           selectedOption: q.selectedOption,
           correctOption: q.correctOption,
           isCorrect: q.selectedOption !== null && q.selectedOption === q.correctOption,

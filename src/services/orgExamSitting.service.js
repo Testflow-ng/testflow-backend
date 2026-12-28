@@ -6,6 +6,7 @@ import { OrgRetakeGrant } from '../models/OrgRetakeGrant.js';
 import { effectiveAttemptsAllowed, evaluateFocusLoss, normalizeIntegrity } from '../config/examIntegrity.js';
 import { AppError } from '../utils/AppError.js';
 import { shuffle } from '../utils/shuffle.js';
+import { mediaSnapshot, shuffleGrouped } from '../utils/questionGroups.js';
 import { entitlementsFor, requireWritableSubscription } from './entitlements.js';
 import { assertFeature } from './orgContent.service.js';
 import { accessCodeMatches, examHasAccessCode, hashAccessCode } from '../utils/accessCode.js';
@@ -149,7 +150,7 @@ const snapshotQuestions = async (orgId, exam) => {
   if (paper.length !== uniqueIds.length) {
     throw new AppError(422, 'QUESTIONS_MISSING', 'Some questions on this exam are missing. Please tell the organiser.');
   }
-  if (exam.shuffleQuestions) paper = shuffle(paper);
+  if (exam.shuffleQuestions) paper = shuffleGrouped(paper);
 
   return paper.map((question) => {
     let options = (question.options ?? []).map((option) => ({
@@ -163,14 +164,19 @@ const snapshotQuestions = async (orgId, exam) => {
       options = mixed.map((entry) => entry.option);
       correctIndex = mixed.findIndex((entry) => entry.index === question.correctIndex);
     }
+    const media = mediaSnapshot(question);
     return {
       question: question._id,
       stem: question.stem,
-      stemImageUrl: question.stemImageUrl ?? null,
+      stemImageUrl: media.stemImageUrl,
       options,
       correctIndex,
       explanation: question.explanation ?? '',
-      explanationImageUrl: question.explanationImageUrl ?? null,
+      explanationImageUrl: media.explanationImageUrl,
+      passageText: media.passageText,
+      passageImageUrl: media.passageImageUrl,
+      groupId: media.groupId,
+      groupOrder: media.groupOrder,
       topic: question.topic ?? '',
     };
   });
@@ -273,6 +279,10 @@ const toSittingView = (attempt) => ({
     stemImageUrl: question.stemImageUrl ?? null,
     options: (question.options ?? []).map((option) => option.text ?? ''),
     optionImages: (question.options ?? []).map((option) => option.imageUrl ?? null),
+    passageText: question.passageText ?? null,
+    passageImageUrl: question.passageImageUrl ?? null,
+    groupId: question.groupId ?? null,
+    groupOrder: question.groupOrder ?? 0,
     topic: question.topic ?? '',
   })),
   // For resuming an in-progress paper: restore the student's current selections without exposing answers/correctness.
@@ -306,6 +316,10 @@ const correctionsFor = (attempt) =>
       stemImageUrl: question.stemImageUrl ?? null,
       options: (question.options ?? []).map((option) => option.text ?? ''),
       optionImages: (question.options ?? []).map((option) => option.imageUrl ?? null),
+      passageText: question.passageText ?? null,
+      passageImageUrl: question.passageImageUrl ?? null,
+      groupId: question.groupId ?? null,
+      groupOrder: question.groupOrder ?? 0,
       correctIndex: question.correctIndex,
       selectedIndex,
       correct: selectedIndex !== null && selectedIndex === question.correctIndex,
