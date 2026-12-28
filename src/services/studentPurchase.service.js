@@ -11,6 +11,8 @@ import { getProvider } from './ads/payment/index.js';
 import { normalizePaystackTransferInstructions } from './orgPaystack.service.js';
 import { grantEntitlement, revokeEntitlement, studentEntitlements } from './studentPlan.service.js';
 import { sendStudentPaymentSuccessEmail } from './email.service.js';
+import { extractProviderFeeKobo } from '../utils/paystackFee.js';
+import { trackServerEvent } from './productAnalytics.service.js';
 
 /**
  * The student purchase flow: initialize a payment for a plan, verify it, and activate the
@@ -173,6 +175,7 @@ export const startCheckout = async ({ user, planKey, idempotencyKey = null, paym
     throw new AppError(502, 'PAYMENT_INIT_FAILED', 'Could not start the payment. Please try again.');
   }
 
+  trackServerEvent('checkout_started', { userId: user._id, properties: { planKey: plan.key, stream: 'student_pass' } });
   return { purchase, replay: false };
 };
 
@@ -258,6 +261,8 @@ export const applyVerifiedPayment = async ({ purchase, payment, now = new Date()
   const meta = {};
   if (instructions && !purchase.transferInstructions) meta.transferInstructions = instructions;
   if (payment?.channel) meta.providerChannel = String(payment.channel);
+  const providerFeeKobo = extractProviderFeeKobo(payment);
+  if (providerFeeKobo != null) meta.providerFeeKobo = providerFeeKobo;
   if (payment?.transactionId) meta.providerTransactionId = String(payment.transactionId);
 
   if (payment.status !== 'success') {
@@ -300,6 +305,7 @@ export const applyVerifiedPayment = async ({ purchase, payment, now = new Date()
   }
 
   const granted = await healPaidPurchase(claimed, now);
+  trackServerEvent('payment_verified', { userId: granted.user, properties: { planKey: granted.planKey, stream: 'student_pass', amountKobo: granted.amountKobo } });
 
   User.findById(granted.user)
     .then((user) => {

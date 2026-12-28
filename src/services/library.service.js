@@ -145,7 +145,7 @@ export const listBooks = async (userOrId, { q = '', page = 1, limit = DEFAULT_LI
   if (subject) where.code = String(subject).toUpperCase().trim();
 
   if (filter === 'bookmarks') {
-    const saved = await BookBookmark.find({ user: userId }).select('book').lean();
+    const saved = await BookBookmark.find({ user: userId }).select('book').limit(1000).lean();
     where._id = { $in: saved.map((row) => row.book) };
   }
 
@@ -189,7 +189,7 @@ export const getBook = async (userOrId, bookId) => {
  * list is a normal answer, not a 404.
  */
 export const listReading = async (userId) => {
-  const rows = await BookReadingProgress.find({ user: userId }).sort({ updatedAt: -1 }).lean();
+  const rows = await BookReadingProgress.find({ user: userId }).sort({ updatedAt: -1 }).limit(200).lean();
   if (!rows.length) return [];
 
   const books = await Book.find({ _id: { $in: rows.map((row) => row.book) }, published: true }).lean();

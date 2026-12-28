@@ -7,6 +7,7 @@ import { shuffle } from '../utils/shuffle.js';
 import { EXAM_CONFIG } from '../config/exam.js';
 import { publishedQuestionFilter } from '../utils/publishedQuestion.js';
 import { mediaSnapshot, mediaView, selectGrouped } from '../utils/questionGroups.js';
+import { trackServerEvent } from './productAnalytics.service.js';
 
 const OBJECT_ID = /^[0-9a-fA-F]{24}$/;
 
@@ -213,6 +214,7 @@ export const startSession = async (
       totalQuestions: questions.length,
       allowCalculator: subject.allowCalculator !== false,
     });
+    trackServerEvent('exam_started', { userId: studentId, properties: { subjectCode: subject.code, totalQuestions: questions.length } });
     return toExamView(session);
   } catch (caught) {
     // Lost a race with a concurrent start (partial unique index): resume theirs.
@@ -307,6 +309,7 @@ export const submitSession = async (studentId, id) => {
   if (session.status === 'in_progress') {
     finalize(session, isExpired(session) ? session.expiresAt : undefined);
     await session.save();
+    trackServerEvent('exam_submitted', { userId: studentId, properties: { subjectCode: session.subjectCode, score: session.score ?? undefined } });
 
     // Update Streak logic
     try {

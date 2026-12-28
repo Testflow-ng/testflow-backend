@@ -1,7 +1,9 @@
+import './config/mongooseGuards.js';
 import express from 'express';
+import crypto from 'node:crypto';
+import mongoose from 'mongoose';
 import cors from 'cors';
 import helmet from 'helmet';
-import morgan from 'morgan';
 import compression from 'compression';
 import cookieParser from 'cookie-parser';
 import path from 'node:path';
@@ -16,6 +18,8 @@ import { getSitemap } from './controllers/publicLibrary.controller.js';
 import { notFound, errorHandler } from './middleware/error.js';
 import { csrfProtect } from './middleware/csrf.js';
 import { isAllowedOrigin } from './utils/origins.js';
+import { logger } from './utils/logger.js';
+import { releaseTag } from './services/errorTracking.service.js';
 
 /**
  * Build the Express application. Pure and side-effect free (no DB connection,
@@ -67,13 +71,59 @@ app.use(cookieParser());
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 
-if (!config.isTest) {
-  app.use(morgan(config.isProduction ? 'combined' : 'dev'));
-}
+app.use((req, res, next) => {
+  req.id = req.get('x-request-id')?.slice(0, 64) || crypto.randomUUID();
+  res.setHeader('X-Request-Id', req.id);
+  const started = Date.now();
+  res.on('finish', () => {
+    if (config.isTest || req.path === '/health') return;
+    logger.info('http_request', {
+      requestId: req.id,
+      method: req.method,
+      path: req.path,
+      status: res.statusCode,
+      ms: Date.now() - started,
+    });
+  });
+  next();
+});
 
 app.get('/health', (_req, res) => {
-  res.json({ status: 'ok', uptime: process.uptime() });
+  res.json({ status: 'ok', uptime: process.uptime(), release: releaseTag() });
 });
+
+// Readiness: actually touches Mongo (bounded ping). Keep platform liveness on
+// /health so a DB blip does not restart-loop the instance; point uptime
+// monitoring at /health/deep.
+const deepHealth = async (_req, res) => {
+  const started = Date.now();
+  let db = 'disconnected';
+  let dbMs = null;
+  if (mongoose.connection.readyState === 1) {
+    try {
+      await Promise.race([
+        mongoose.connection.db.admin().ping(),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('ping timeout')), 2000)),
+      ]);
+      db = 'ok';
+      dbMs = Date.now() - started;
+    } catch {
+      db = 'error';
+    }
+  }
+  const ok = db === 'ok';
+  res.status(ok ? 200 : 503).json({
+    status: ok ? 'ok' : 'degraded',
+    uptime: process.uptime(),
+    release: releaseTag(),
+    db,
+    dbMs,
+    memoryMb: Math.round(process.memoryUsage().rss / 1024 / 1024),
+    sentryConfigured: Boolean(config.SENTRY_DSN),
+  });
+};
+app.get('/health/deep', deepHealth);
+app.get('/ready', deepHealth);
 
 /* -------------------------------------------------------------------- public sharing
  * The static share page (HTML 404 crawlers are rewritten to it, with OG and the app shell

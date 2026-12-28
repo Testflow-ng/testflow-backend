@@ -111,6 +111,8 @@ export const paystackProvider = {
       transactionId: String(d.id),
       paidAt: d.paid_at ? new Date(d.paid_at) : undefined,
       channel: d.channel,
+      providerFeeKobo: d.fees ?? null,
+      requestedAmountKobo: d.requested_amount ?? null,
       transferInstructions: normalizePaystackTransferInstructions(d),
       rawStatus: d.status,
       raw: d,
@@ -136,6 +138,6 @@ export const paystackProvider = {
 
   parseWebhook(body) {
     if (!body?.event || !body?.data?.reference) return null;
-    return { type: body.event, reference: body.data.reference };
+    return { type: body.event, reference: body.data.reference, ...(body.data.fees != null ? { providerFeeKobo: body.data.fees } : {}) };
   },
 };

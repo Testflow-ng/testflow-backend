@@ -10,6 +10,8 @@ import { AppError } from '../utils/AppError.js';
 import { entitlementsFor, requireWritableSubscription } from './entitlements.js';
 import { assertFeature } from './orgContent.service.js';
 import { getPlatformPercent } from './orgMoney.service.js';
+import { extractProviderFeeKobo } from '../utils/paystackFee.js';
+import { trackServerEvent } from './productAnalytics.service.js';
 import {
   orgPaystackConfigured,
   initializeOrgTransaction,
@@ -87,6 +89,7 @@ const settle = async (payment, verified) => {
     throw new AppError(409, 'PAYMENT_MISMATCH', 'The amount or currency confirmed by the provider does not match this payment.');
   }
 
+  const paystackFeeKobo = extractProviderFeeKobo(verified) ?? payment.paystackFeeKobo ?? 0;
   const percent = await getPlatformPercent();
   const platformFeeKobo = Math.round((payment.grossKobo * percent) / 100);
   const claimed = await OrgPayment.findOneAndUpdate(
@@ -96,7 +99,8 @@ const settle = async (payment, verified) => {
         status: 'paid',
         platformPercent: percent,
         platformFeeKobo,
-        orgShareKobo: Math.max(0, payment.grossKobo - platformFeeKobo - (payment.paystackFeeKobo ?? 0)),
+        paystackFeeKobo,
+        orgShareKobo: Math.max(0, payment.grossKobo - platformFeeKobo - paystackFeeKobo),
         providerTransactionId: verified.transactionId ?? null,
         paidAt: verified.paidAt ?? new Date(),
         failureReason: null,
@@ -108,6 +112,7 @@ const settle = async (payment, verified) => {
     const current = await OrgPayment.findById(payment._id);
     return { payment: current, duplicate: current?.status === 'paid', access: current?.status === 'paid' };
   }
+  trackServerEvent('payment_verified', { userId: claimed.student, organizationId: claimed.organization, properties: { stream: 'org_student', item: claimed.item, amountKobo: claimed.grossKobo } });
   return { payment: claimed, duplicate: false, access: true };
 };
 

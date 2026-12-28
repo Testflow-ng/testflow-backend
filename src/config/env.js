@@ -94,6 +94,18 @@ const schema = z.object({
   PUBLIC_SITE_URL: z.preprocess((v) => (v === '' ? undefined : (typeof v === 'string' ? v.replace(/\/+$/, '') : v)), z.string().url().optional()),
   LIBRARY_STUDENT_NOTE_UPLOADS: z.enum(['true', 'false']).default('true'),
   LIBRARY_PUBLIC_COURSE_PAGES: z.enum(['true', 'false']).default('true'),
+
+  // --- Observability / database guards (all optional; safe defaults) ---
+  // Sentry DSN enables forwarding captured errors to Sentry. Without it the
+  // built-in ErrorEvent collection + structured logs are the error tracker.
+  SENTRY_DSN: z.preprocess((v) => (v === '' ? undefined : v), z.string().url().optional()),
+  ERROR_TRACKING_ENABLED: z.enum(['true', 'false']).default('true'),
+  RELEASE_SHA: z.preprocess((v) => (v === '' ? undefined : v), z.string().max(80).optional()),
+  MONGO_MAX_POOL_SIZE: z.preprocess((v) => (v === '' ? undefined : v), z.coerce.number().int().min(1).max(200).default(20)),
+  MONGO_MIN_POOL_SIZE: z.preprocess((v) => (v === '' ? undefined : v), z.coerce.number().int().min(0).max(50).default(2)),
+  MONGO_SERVER_SELECTION_TIMEOUT_MS: z.preprocess((v) => (v === '' ? undefined : v), z.coerce.number().int().min(1000).max(60000).default(8000)),
+  MONGO_SOCKET_TIMEOUT_MS: z.preprocess((v) => (v === '' ? undefined : v), z.coerce.number().int().min(1000).max(300000).default(45000)),
+  MONGO_QUERY_TIMEOUT_MS: z.preprocess((v) => (v === '' ? undefined : v), z.coerce.number().int().min(1000).max(120000).default(15000)),
 });
 
 const parsed = schema.safeParse(process.env);

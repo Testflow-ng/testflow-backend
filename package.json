@@ -23,7 +23,9 @@
     "test:db:reset": "node --env-file=.env.test scripts/test-db-reset.mjs",
     "format": "prettier --write src",
     "seed:founder": "node src/scripts/seed-founder.js",
-    "promote:super-admin": "node src/scripts/promote-super-admin.js"
+    "promote:super-admin": "node src/scripts/promote-super-admin.js",
+    "backup:drill": "node scripts/backup-restore-drill.mjs drill",
+    "load:test": "node scripts/load-test.mjs"
   },
   "dependencies": {
     "bcryptjs": "^3.0.2",

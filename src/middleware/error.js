@@ -1,8 +1,8 @@
 import { config } from '../config/env.js';
 import { AppError } from '../utils/AppError.js';
-import { logger } from '../utils/logger.js';
 import { isAllowedOrigin } from '../utils/origins.js';
 import { missingPageHtml } from '../utils/shareHtml.js';
+import { captureError } from '../services/errorTracking.service.js';
 
 export const notFound = (req, res, next) => {
   if (req.accepts('html') && !req.originalUrl.startsWith('/api')) {
@@ -58,10 +58,11 @@ export const errorHandler = (err, req, res, _next) => {
   }
 
   if (statusCode >= 500) {
-    logger.error(err);
+    captureError({ error: err, route: req.path, method: req.method, statusCode, code });
   }
 
-  const body = { error: { code, message, details: err.details } };
+  const body = { error: { code, message, requestId: req.id } };
+  if (!config.isProduction && err.details) body.error.details = err.details;
   if (err.isOperational && err.fields) body.error.fields = err.fields;
   if (!config.isProduction && statusCode >= 500) {
     body.error.stack = err.stack;

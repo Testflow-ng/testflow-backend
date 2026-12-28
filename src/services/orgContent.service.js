@@ -1200,7 +1200,7 @@ export const toPostView = (post) => ({
 });
 
 export const listPosts = async (orgId) => {
-  const rows = await OrgPost.find({ organization: orgId }).sort({ pinned: -1, createdAt: -1 }).lean();
+  const rows = await OrgPost.find({ organization: orgId }).sort({ pinned: -1, createdAt: -1 }).limit(500).lean();
   return { items: rows.map(toPostView), total: rows.length };
 };
 
@@ -1246,6 +1246,7 @@ export const deletePost = async (orgId, postId) => {
 export const listAnnouncements = async (orgId) => {
   const rows = await OrgPost.find({ organization: orgId, hidden: { $ne: true } })
     .sort({ pinned: -1, createdAt: -1 })
+    .limit(100)
     .lean();
   return { items: rows.map(toPostView) };
 };
@@ -1275,6 +1276,7 @@ export const toFlagView = (flag, reportCount = 1) => ({
 export const listFlags = async (orgId) => {
   const rows = await OrgQuestionFlag.find({ organization: orgId })
     .sort({ status: 1, createdAt: -1 })
+    .limit(1000)
     .populate('question')
     .populate('student', 'fullName')
     .lean();

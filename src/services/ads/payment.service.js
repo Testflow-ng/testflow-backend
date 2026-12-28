@@ -8,6 +8,7 @@ import { computePrice } from '../../utils/ads/pricing.js';
 import { STATUS } from '../../utils/ads/campaignState.js';
 import { logger } from '../../utils/logger.js';
 import { recordAction } from '../audit.service.js';
+import { extractProviderFeeKobo } from '../../utils/paystackFee.js';
 import { getProvider } from './payment/index.js';
 import { getSettings } from './settings.service.js';
 import { transition, notPurged } from './campaign.service.js';
@@ -151,7 +152,7 @@ export const applyProviderResult = async (payment, result, { source }) => {
   const now = new Date();
   const claimed = await AdPayment.findOneAndUpdate(
     { _id: payment._id, status: { $in: ['initialized', 'failed', 'abandoned'] } },
-    { $set: { status: 'paid', paidAt: result.paidAt ?? now, verifiedAt: now, providerTransactionId: result.transactionId } },
+    { $set: { status: 'paid', paidAt: result.paidAt ?? now, verifiedAt: now, providerTransactionId: result.transactionId, ...(extractProviderFeeKobo(result) != null ? { providerFeeKobo: extractProviderFeeKobo(result) } : {}) } },
     { new: true },
   );
   if (!claimed) return { payment, applied: false };

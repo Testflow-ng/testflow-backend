@@ -32,6 +32,15 @@ Record the date, operator, backup used and result at the bottom of this file
 If any box is unchecked, that is the first fix. Do not run the drill against
 production data to "test" it.
 
+## Scripted drill (database only)
+
+`npm run backup:drill -- --source <uri> --target <disposable-uri> --out /tmp/backup.json`
+exports every collection to a JSON archive, restores it into the disposable
+target and verifies counts. The target must be local with drill/test/scratch
+in the database name unless `--allow-remote-target` is passed deliberately.
+This proves the restore path; it does not prove production backups exist.
+R2 objects still need the paired restore below.
+
 ## Drill (restore into a throwaway environment)
 
 Prerequisites: a disposable MongoDB (local docker-compose test DB or a
@@ -72,4 +81,4 @@ version needing a migration the backup predates.
 
 | Date | Operator | Backup timestamp | Restore time | Result |
 | --- | --- | --- | --- | --- |
-| _not run yet_ | | | | |
+| 2026-12-28 | Muse (local drill) | disposable local seed, not production | 49ms restore, counts verified 2/2, 1/1, 1/1 | Script proven locally; production backup still unverified, boxes above remain Daniel/host checks |

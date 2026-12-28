@@ -234,6 +234,8 @@ const normalizeTransaction = (data) => ({
   transactionId: data?.id != null ? String(data.id) : undefined,
   paidAt: data?.paid_at ? new Date(data.paid_at) : undefined,
   channel: pickString(data?.channel, data?.authorization?.channel),
+  providerFeeKobo: data?.fees ?? null,
+  requestedAmountKobo: data?.requested_amount ?? null,
   gatewayResponse: pickString(data?.gateway_response, data?.message),
   transferInstructions: normalizePaystackTransferInstructions(data),
   rawStatus: pickString(data?.status),
@@ -335,6 +337,7 @@ const realProvider = {
       channel: pickString(body?.data?.channel, body?.data?.authorization?.channel),
       amountKobo: body?.data?.amount,
       currency: body?.data?.currency,
+      providerFeeKobo: body?.data?.fees ?? null,
     };
   },
 };

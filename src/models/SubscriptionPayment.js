@@ -36,6 +36,7 @@ const subscriptionPaymentSchema = new mongoose.Schema(
     transferInstructions: { type: transferInstructionsSchema },
     providerTransactionId: { type: String },
     providerChannel: { type: String },
+    providerFeeKobo: { type: Number, default: null, min: 0 },
     idempotencyKey: { type: String },
     paidAt: { type: Date },
     verifiedAt: { type: Date },

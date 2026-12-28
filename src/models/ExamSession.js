@@ -96,5 +96,6 @@ examSessionSchema.set('toJSON', {
 examSessionSchema.index({ status: 1, submittedAt: -1 });
 examSessionSchema.index({ subjectCode: 1, status: 1, submittedAt: -1 });
 examSessionSchema.index({ status: 1, createdAt: -1 });
+examSessionSchema.index({ student: 1, status: 1, submittedAt: -1 });
 
 export const ExamSession = mongoose.model('ExamSession', examSessionSchema);

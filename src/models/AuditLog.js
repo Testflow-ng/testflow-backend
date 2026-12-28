@@ -90,11 +90,17 @@ const auditLogSchema = new mongoose.Schema(
         'UPDATE_SETTINGS',
         'VERIFY_POST_UTME',
         'REVIEW_FEEDBACK',
-        'REVIEW_QUESTION_FLAG'
+        'REVIEW_QUESTION_FLAG',
+        'DATA_RETENTION_SWEEP_EXECUTED',
+        'HOUSE_AD_CREATED',
+        'HOUSE_AD_DELETED',
+        'HOUSE_AD_UPDATED',
+        'ORG_RETAKE_GRANT',
+        'SUBSCRIPTION_CHECKOUT_CANCELLED'
       ]
     },
     targetId: { type: mongoose.Schema.Types.ObjectId }, // ID of the user/subject/question affected
-    targetType: { type: String, enum: ['User', 'Subject', 'Question', 'Campaign', 'AdSettings', 'AdPayment', 'Organization', 'Feedback', 'QuestionFlag', 'StudentPurchase', 'StudentEntitlement', 'Announcement'] },
+    targetType: { type: String, enum: ['AdPayment', 'AdSettings', 'Announcement', 'Book', 'Campaign', 'Feedback', 'MaterialRequest', 'Note', 'Organization', 'Question', 'QuestionFlag', 'Settings', 'StudentEntitlement', 'StudentPurchase', 'Subject', 'User', 'VerificationRequest'] },
     metadata: { type: mongoose.Schema.Types.Mixed }, // Any additional info (e.g. subject code)
     ip: { type: String },
     userAgent: { type: String }

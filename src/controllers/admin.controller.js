@@ -16,6 +16,7 @@ import { AppError } from '../utils/AppError.js';
 import { asyncHandler } from '../middleware/asyncHandler.js';
 import mongoose from 'mongoose';
 import { z } from 'zod';
+import { clampPageLimit, clampLimit, escapeRegex, csvRow } from '../utils/pagination.js';
 
 /**
  * Staff-target guard for account actions (password reset, suspend, Post-UTME verify).
@@ -158,14 +159,16 @@ export const getDashboardStats = asyncHandler(async (req, res) => {
 });
 
 export const listStudents = asyncHandler(async (req, res) => {
-  const { page = 1, limit = 20, search } = req.query;
+  const { page, limit } = clampPageLimit(req.query);
+  const search = typeof req.query.search === 'string' ? req.query.search.slice(0, 100) : '';
   const filter = studentQuery();
 
   if (search) {
+    const pattern = escapeRegex(search);
     filter.$or = [
-      { fullName: { $regex: search, $options: 'i' } },
-      { email: { $regex: search, $options: 'i' } },
-      { matricNumber: { $regex: search, $options: 'i' } }
+      { fullName: { $regex: pattern, $options: 'i' } },
+      { email: { $regex: pattern, $options: 'i' } },
+      { matricNumber: { $regex: pattern, $options: 'i' } }
     ];
   }
 
@@ -490,19 +493,26 @@ export const updateSettings = asyncHandler(async (req, res) => {
 });
 
 export const exportResults = asyncHandler(async (req, res) => {
-  const sessions = await ExamSession.find({ status: 'submitted' })
-    .populate('student', 'fullName email matricNumber')
-    .sort({ submittedAt: -1 });
-
   await auditService.recordAction({
     actorId: req.user._id,
     action: 'EXPORT_RESULTS',
     req
   });
 
-  const rows = [
-    ['Full Name', 'Email', 'Matric Number', 'Subject', 'Score (%)', 'Correct', 'Total', 'Date'],
-    ...sessions.map(s => [
+  res.setHeader('Content-Type', 'text/csv');
+  res.setHeader('Content-Disposition', 'attachment; filename=testflow-results.csv');
+  res.write(`${csvRow(['Full Name', 'Email', 'Matric Number', 'Subject', 'Score (%)', 'Correct', 'Total', 'Date'])}\n`);
+
+  // Streamed cursor: memory stays flat however many sessions exist. The
+  // explicit maxTimeMS overrides the global query ceiling for this export.
+  const cursor = ExamSession.find({ status: 'submitted' })
+    .populate('student', 'fullName email matricNumber')
+    .sort({ submittedAt: -1 })
+    .lean()
+    .maxTimeMS(120000)
+    .cursor();
+  for await (const s of cursor) {
+    const line = csvRow([
       s.student?.fullName || 'Unknown',
       s.student?.email || 'N/A',
       s.student?.matricNumber || 'N/A',
@@ -511,18 +521,14 @@ export const exportResults = asyncHandler(async (req, res) => {
       s.correctCount,
       s.totalQuestions,
       s.submittedAt?.toISOString()
-    ])
-  ];
-
-  const csv = rows.map(r => r.join(',')).join('\n');
-
-  res.setHeader('Content-Type', 'text/csv');
-  res.setHeader('Content-Disposition', 'attachment; filename=testflow-results.csv');
-  res.status(200).send(csv);
+    ]);
+    if (!res.write(`${line}\n`)) await new Promise((resolve) => res.once('drain', resolve));
+  }
+  res.end();
 });
 
 export const getPostUtmeRankings = asyncHandler(async (req, res) => {
-  const { limit = 100 } = req.query;
+  const limit = clampLimit(req.query.limit, { defaultLimit: 100, maxLimit: 500 });
 
   const rankings = await User.aggregate([
     { $match: studentQuery() },
@@ -570,7 +576,7 @@ export const getPostUtmeRankings = asyncHandler(async (req, res) => {
       }
     },
     { $sort: { aggregate: -1 } },
-    { $limit: parseInt(limit, 10) },
+    { $limit: limit },
     {
       $project: {
         fullName: 1,
@@ -583,16 +589,15 @@ export const getPostUtmeRankings = asyncHandler(async (req, res) => {
         isPostUtmePaid: 1
       }
     }
-  ]);
+  ]).option({ allowDiskUse: true, maxTimeMS: 30000 });
 
   res.json({ rankings });
 });
 
 export const getActivityFeed = asyncHandler(async (req, res) => {
-  const { limit = 20 } = req.query;
   const logs = await AuditLog.find()
     .sort({ createdAt: -1 })
-    .limit(parseInt(limit, 10))
+    .limit(clampLimit(req.query.limit, { defaultLimit: 20, maxLimit: 200 }))
     .populate('actor', 'fullName')
     .lean();
 
@@ -601,8 +606,8 @@ export const getActivityFeed = asyncHandler(async (req, res) => {
 
 export const bulkDeleteQuestions = asyncHandler(async (req, res) => {
   const { ids } = req.body;
-  if (!Array.isArray(ids) || ids.length === 0) {
-    throw new AppError(400, 'INVALID_INPUT', 'List of question IDs is required.');
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > 1000) {
+    throw new AppError(400, 'INVALID_INPUT', 'List of 1 to 1000 question IDs is required.');
   }
 
   const result = await Question.deleteMany({ _id: { $in: ids } });
@@ -619,8 +624,8 @@ export const bulkDeleteQuestions = asyncHandler(async (req, res) => {
 
 export const bulkToggleQuestions = asyncHandler(async (req, res) => {
   const { ids, isActive } = req.body;
-  if (!Array.isArray(ids) || ids.length === 0) {
-    throw new AppError(400, 'INVALID_INPUT', 'List of question IDs is required.');
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > 1000) {
+    throw new AppError(400, 'INVALID_INPUT', 'List of 1 to 1000 question IDs is required.');
   }
 
   const result = await Question.updateMany(

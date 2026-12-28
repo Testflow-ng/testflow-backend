@@ -8,6 +8,7 @@ import {
 } from '../utils/identity.js';
 import * as authService from './auth.service.js';
 import { recordAction } from './audit.service.js';
+import { trackServerEvent } from './productAnalytics.service.js';
 
 const emailHash = (email) => crypto.createHash('sha256').update(String(email).toLowerCase()).digest('hex').slice(0, 16);
 
@@ -101,6 +102,7 @@ export const registerAccount = async ({ product = 'student', fullName, email, pa
     }
   }
   await recordAction({ actorId: user._id, action: 'AUTH_REGISTER', targetId: user._id, targetType: 'User', metadata: { product }, req });
+  trackServerEvent('register_completed', { userId: user._id, properties: { product } });
   return user;
 };
 
@@ -121,6 +123,7 @@ export const loginAccount = async ({ email, password, product }, req) => {
   }
   const activeProduct = defaultActiveProduct(user, product);
   await recordAction({ actorId: user._id, action: 'AUTH_LOGIN', targetId: user._id, targetType: 'User', metadata: { product: activeProduct }, req });
+  trackServerEvent('login_completed', { userId: user._id, properties: { product: activeProduct } });
   return { user, activeProduct };
 };
 
