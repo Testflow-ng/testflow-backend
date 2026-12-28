@@ -12,6 +12,7 @@ const SKIP_ALL = [
   '/api/billing/ad-free/webhook',
   '/api/v1/public/payments/webhook',
   '/api/v1/everybody/subscriptions/webhook',
+  '/api/webhooks/paystack',
 ];
 const SKIP_TOKEN = ['/api/auth/login', '/api/auth/register', '/api/auth/forgot-password', '/api/auth/reset-password',
   '/api/auth/verify-email', '/api/auth/resend-verification', '/api/auth/oauth/token', '/api/ads/auth/login', '/api/ads/auth/register'];

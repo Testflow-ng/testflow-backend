@@ -256,7 +256,7 @@ export const register = asyncHandler(async (req, res) => {
     actorId: user._id, action: 'TENANT_REGISTER', targetId: req.tenant.org._id, targetType: 'Organization',
     metadata: { host: req.tenant.host }, req,
   });
-  setOrgCookies(res, user);
+  await setOrgCookies(res, user, req.tenant.org._id);
   res.status(201).json({ user });
 });
 
@@ -264,21 +264,21 @@ export const register = asyncHandler(async (req, res) => {
 export const login = asyncHandler(async (req, res) => {
   const { user } = await identity.loginAccount(req.body, req);
   await googleAuth.joinOrg(req.tenant.org, user); // member or invited only; removed stays removed
-  setOrgCookies(res, user);
+  await setOrgCookies(res, user, req.tenant.org._id);
   res.json({ user });
 });
 
 /** POST /api/v1/public/auth/google/complete — trade the one-time handoff code for a session on this site. */
 export const googleComplete = asyncHandler(async (req, res) => {
   const user = await googleAuth.completeHandoff({ code: req.body.code, org: req.tenant.org, host: req.tenant.host }, req);
-  setOrgCookies(res, user);
+  await setOrgCookies(res, user, req.tenant.org._id);
   res.json({ user });
 });
 
 /** POST /api/v1/public/auth/testflow/complete — redeem a "Log in with Testflow" code with its PKCE verifier. */
 export const testflowComplete = asyncHandler(async (req, res) => {
   const user = await googleAuth.completeTestflow({ ...req.body, org: req.tenant.org }, req);
-  setOrgCookies(res, user);
+  await setOrgCookies(res, user, req.tenant.org._id);
   res.json({ user });
 });
 
@@ -289,11 +289,15 @@ export const refresh = asyncHandler(async (req, res) => {
   if (!token) throw fail();
   let payload;
   try { payload = verifyRefreshToken(token); } catch { throw fail(); }
-  if (!payload.org) throw fail();
-  const user = await User.findById(payload.sub);
+  // Bound to this tenant and to the current org token version: a removed/suspended
+  // member, or a session from before a password change, cannot renew itself.
+  if (!payload.org || !payload.oid || String(payload.oid) !== String(req.tenant.org._id)) throw fail();
+  const user = await User.findById(payload.sub).select('+orgTokenVersion');
   if (!user) throw fail();
+  if ((user.orgTokenVersion ?? 0) !== (payload.otv ?? -1)) throw fail();
   assertNotSuspended(user);
-  setOrgCookies(res, user);
+  await requireStudent(req.tenant.org._id, user);
+  await setOrgCookies(res, user, req.tenant.org._id);
   res.json({ ok: true });
 });
 

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { Router } from 'express';
 import * as tenant from '../controllers/tenant.controller.js';
 import { resolveTenant } from '../middleware/resolveTenant.js';
@@ -24,7 +25,23 @@ import { sharedRateLimit } from '../middleware/rateLimit.js';
 
 const router = Router();
 
-const refreshLimit = sharedRateLimit({ name: 'tenant-refresh', windowMs: 15 * 60_000, max: 120, key: (req) => req.ip });
+// Tenant auth gets the same shared limiters as main auth: credential stuffing must not
+// simply move to an org site. Primary keys are IP+email (campus NATs share one IP, so
+// IP-only caps are generous backstops, never the main gate).
+const WINDOW = 15 * 60_000;
+const ipAndEmail = (req) => `${req.ip}:${String(req.body?.email ?? '').toLowerCase()}`;
+const tenantLoginLimit = sharedRateLimit({ name: 'tenant-login', windowMs: WINDOW, max: 10, key: ipAndEmail });
+const tenantLoginIpLimit = sharedRateLimit({ name: 'tenant-login-ip', windowMs: WINDOW, max: 100, key: (req) => req.ip });
+const tenantRegisterLimit = sharedRateLimit({ name: 'tenant-register', windowMs: 60 * 60_000, max: 15, key: (req) => req.ip });
+const tenantRegisterEmailLimit = sharedRateLimit({ name: 'tenant-register-email', windowMs: 60 * 60_000, max: 5, key: ipAndEmail });
+const tenantCompleteLimit = sharedRateLimit({ name: 'tenant-complete', windowMs: WINDOW, max: 30, key: (req) => req.ip });
+// Refresh is keyed by a hash of the refresh cookie itself, so a lecture hall behind one
+// NAT does not share one small bucket; the IP ceiling is only an abuse backstop.
+const refreshLimit = sharedRateLimit({
+  name: 'tenant-refresh', windowMs: WINDOW, max: 60,
+  key: (req) => crypto.createHash('sha256').update(String(req.cookies?.tfo_refresh ?? req.ip)).digest('hex').slice(0, 32),
+});
+const refreshIpLimit = sharedRateLimit({ name: 'tenant-refresh-ip', windowMs: WINDOW, max: 600, key: (req) => req.ip });
 
 // Focus-loss reports are small and bursty by nature; cap them per student and
 // paper so the event log cannot be used as a write amplifier.
@@ -59,11 +76,11 @@ router.get('/site/pages/:page', resolveTenant, tenant.getSitePage);
 
 // The student account calls. `resolveTenant` must run first: the organisation is the address.
 router.get('/auth/me', resolveTenant, authenticate, tenant.me);
-router.post('/auth/register', resolveTenant, validate(tenantRegisterSchema), tenant.register);
-router.post('/auth/login', resolveTenant, validate(tenantLoginSchema), tenant.login);
-router.post('/auth/google/complete', resolveTenant, validate(tenantGoogleCompleteSchema), tenant.googleComplete);
-router.post('/auth/testflow/complete', resolveTenant, validate(tenantTestflowCompleteSchema), tenant.testflowComplete);
-router.post('/auth/refresh', refreshLimit, tenant.refresh);
+router.post('/auth/register', resolveTenant, tenantRegisterLimit, tenantRegisterEmailLimit, validate(tenantRegisterSchema), tenant.register);
+router.post('/auth/login', resolveTenant, tenantLoginIpLimit, tenantLoginLimit, validate(tenantLoginSchema), tenant.login);
+router.post('/auth/google/complete', resolveTenant, tenantCompleteLimit, validate(tenantGoogleCompleteSchema), tenant.googleComplete);
+router.post('/auth/testflow/complete', resolveTenant, tenantCompleteLimit, validate(tenantTestflowCompleteSchema), tenant.testflowComplete);
+router.post('/auth/refresh', resolveTenant, refreshIpLimit, refreshLimit, tenant.refresh);
 router.post('/auth/logout', tenant.logout);
 
 // The organisation's published exams, for its own students.

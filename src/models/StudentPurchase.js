@@ -60,6 +60,11 @@ const studentPurchaseSchema = new mongoose.Schema(
     mismatch: { type: mongoose.Schema.Types.Mixed, default: null },
     // Provider webhook events already applied, so a redelivery is a no-op.
     processedEventIds: { type: [String], default: [] },
+    // Paid-but-not-granted guard: entitlements are granted under a short lease
+    // (grantClaimedAt) and stamped when done, so a crash mid-grant is healed by the
+    // next status read / webhook redelivery instead of stranding a paid pass.
+    entitlementsGrantedAt: { type: Date, default: null },
+    grantClaimedAt: { type: Date, default: null },
   },
   { timestamps: true },
 );

@@ -7,7 +7,7 @@ import { AppError } from '../utils/AppError.js';
 import * as admin from '../controllers/adminAds.controller.js';
 import * as s from '../validators/ads.schema.js';
 
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 1 } });
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 4, fieldSize: 64 * 1024, fieldNameSize: 100, parts: 8 } });
 const singleUpload = (req, res, next) => {
   upload.any()(req, res, (err) => {
     if (err) return next(new AppError(422, 'INVALID_UPLOAD', err.message));

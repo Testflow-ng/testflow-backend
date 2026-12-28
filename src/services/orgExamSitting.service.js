@@ -8,6 +8,8 @@ import { AppError } from '../utils/AppError.js';
 import { shuffle } from '../utils/shuffle.js';
 import { entitlementsFor, requireWritableSubscription } from './entitlements.js';
 import { assertFeature } from './orgContent.service.js';
+import { accessCodeMatches, examHasAccessCode, hashAccessCode } from '../utils/accessCode.js';
+import { RateLimitHit } from '../models/RateLimitHit.js';
 
 /**
  * Taking an organisation's exam on its own tenant site.
@@ -36,12 +38,6 @@ const isExpired = (attempt) => new Date(attempt.endsAt).getTime() <= nowMs();
 
 const remainingSeconds = (attempt) =>
   Math.max(0, Math.floor((new Date(attempt.endsAt).getTime() - nowMs()) / 1000));
-
-const requirePlanFeature = async (orgId, feature) => {
-  const ent = await entitlementsFor(orgId);
-  assertFeature(ent, feature);
-  return ent;
-};
 
 const requirePaidAccess = async (org, user, exam) => {
   if (!(exam.priceMinor > 0)) return;
@@ -81,12 +77,36 @@ const requirePaidAccess = async (org, user, exam) => {
   }
 };
 
-const assertAccessCode = (exam, provided) => {
+const ACCESS_CODE_WINDOW_MS = 15 * 60_000;
+const ACCESS_CODE_MAX_FAILURES = 10;
+
+/**
+ * Access-code check with a failure throttle: only wrong codes count, so legitimate
+ * refreshes/resumes are never throttled, but online guessing stops at 10 failures
+ * per student+exam per 15 minutes. Legacy plaintext codes migrate to the hash on
+ * first correct use.
+ */
+const assertAccessCode = async (exam, provided, user) => {
   if (exam.access !== 'code') return;
-  const expected = String(exam.accessCode ?? '').trim().toLowerCase();
-  const actual = String(provided ?? '').trim().toLowerCase();
-  if (!expected || actual !== expected) {
+  const windowStart = Math.floor(Date.now() / ACCESS_CODE_WINDOW_MS) * ACCESS_CODE_WINDOW_MS;
+  const key = `access-code:${user?._id ?? 'anon'}:${exam._id}:${windowStart}`;
+  const hits = await RateLimitHit.findOne({ key }).lean().catch(() => null);
+  if ((hits?.count ?? 0) >= ACCESS_CODE_MAX_FAILURES) {
+    throw new AppError(429, 'RATE_LIMITED', 'Too many wrong access codes. Please wait and try again.');
+  }
+  if (!examHasAccessCode(exam) || !accessCodeMatches(exam, provided)) {
+    await RateLimitHit.findOneAndUpdate(
+      { key },
+      { $inc: { count: 1 }, $setOnInsert: { expireAt: new Date(windowStart + ACCESS_CODE_WINDOW_MS + 60_000) } },
+      { upsert: true },
+    ).catch(() => null);
     throw new AppError(403, 'INVALID_ACCESS_CODE', 'That access code is not correct.');
+  }
+  if (!exam.accessCodeHash && exam.accessCode) {
+    await OrgExam.updateOne(
+      { _id: exam._id },
+      { $set: { accessCodeHash: hashAccessCode(exam.accessCode), accessCode: '' } },
+    ).catch(() => null);
   }
 };
 
@@ -122,9 +142,13 @@ const snapshotQuestions = async (orgId, exam) => {
     softDeleted: { $ne: true },
   }).lean();
   const byId = new Map(rows.map((row) => [String(row._id), row]));
-  let paper = ids.map((id) => byId.get(id)).filter(Boolean);
+  const uniqueIds = [...new Set(ids)];
+  let paper = uniqueIds.map((id) => byId.get(id)).filter(Boolean);
 
   if (!paper.length) throw new AppError(422, 'NO_QUESTIONS', 'This exam has no questions yet.');
+  if (paper.length !== uniqueIds.length) {
+    throw new AppError(422, 'QUESTIONS_MISSING', 'Some questions on this exam are missing. Please tell the organiser.');
+  }
   if (exam.shuffleQuestions) paper = shuffle(paper);
 
   return paper.map((question) => {
@@ -190,10 +214,29 @@ const markAttempt = (attempt, submittedAt = new Date()) => {
  * auto-submit racing each other cannot overwrite one another's result (or
  * clear the auto-submit reason); the loser reads back the winner's paper.
  */
-const finalize = async (attempt, submittedAt = new Date()) => {
+const finalize = async (attempt, submittedAt = new Date(), { autoSubmittedReason } = {}) => {
+  const reason = autoSubmittedReason ?? attempt.autoSubmittedReason;
+  // Claim the paper first by stamping submittedAt while still in_progress.
+  // Autosave refuses rows with submittedAt set, so no answer can land after
+  // marking starts; then re-read the answers that actually reached the DB.
+  const claimed = await OrgAttempt.findOneAndUpdate(
+    { _id: attempt._id, status: 'in_progress', $or: [{ submittedAt: null }, { submittedAt: { $exists: false } }] },
+    { $set: { submittedAt } },
+    { new: true },
+  );
+  if (!claimed) {
+    const current = await OrgAttempt.findById(attempt._id);
+    if (!current || current.status !== 'in_progress') return current;
+    // A previous finalize claimed but crashed before writing the result: finish it.
+    attempt = current;
+    submittedAt = new Date(current.submittedAt);
+  } else {
+    attempt = claimed;
+  }
+  if (reason) attempt.autoSubmittedReason = reason;
   markAttempt(attempt, submittedAt);
   const { matchedCount } = await OrgAttempt.updateOne(
-    { _id: attempt._id, status: 'in_progress' },
+    { _id: attempt._id, status: 'in_progress', submittedAt },
     {
       $set: {
         answers: attempt.answers,
@@ -333,42 +376,58 @@ const examsByIds = async (orgId, attempts) => {
 };
 
 export const startAttempt = async (org, user, examId, { accessCode } = {}) => {
-  await requireWritableSubscription(org._id);
-  const exam = await OrgExam.findOne({ _id: examId, organization: org._id, status: 'published' }).lean();
-  if (!exam) throw new AppError(404, 'EXAM_NOT_FOUND', 'That exam does not exist.');
-
-  if (exam.mode === 'live') {
-    await requirePlanFeature(org._id, 'live_cbt');
-    assertLiveWindow(exam);
-  }
-  assertInvited(exam, user);
-  assertAccessCode(exam, accessCode);
-  await requirePaidAccess(org, user, exam);
-
-  const count = await OrgAttempt.countDocuments({ organization: org._id, exam: exam._id, student: user._id });
+  // Resume first: a student already sitting this paper gets it back without
+  // re-running fresh-entry gates (live join window, access code, invite list,
+  // payment, subscription). A refresh 11 minutes into a live exam, or after a
+  // code change, must not strand the paper while its clock runs. Membership is
+  // already checked by the tenant controller; ownership is in the query.
   const existing = await OrgAttempt.findOne({
     organization: org._id,
-    exam: exam._id,
+    exam: examId,
     student: user._id,
     status: 'in_progress',
   });
-
-  if (existing) {
-    if (!isExpired(existing)) {
-      // Escalation only: a paper started before the organiser switched strict
-      // mode on (the sitting page auto-starts on open, so this is easy to do
-      // by accident) must not resume under the old lax snapshot, or strict
-      // mode never reaches the student. Loosening mid-sitting still does not
-      // apply: a strict snapshot is never replaced by a laxer exam setting.
-      const examIntegrity = normalizeIntegrity(exam.integrity);
-      if (examIntegrity.strictMode && !normalizeIntegrity(existing.integrity).strictMode) {
-        existing.integrity = examIntegrity;
-        await existing.save();
-      }
-      return { attempt: toSittingView(existing) };
+  if (existing && !isExpired(existing) && !existing.submittedAt) {
+    const exam = await OrgExam.findOne({ _id: examId, organization: org._id })
+      .select('integrity').lean();
+    // Escalation only: a paper started before the organiser switched strict
+    // mode on must not resume under the old lax snapshot. Loosening mid-sitting
+    // still does not apply.
+    const examIntegrity = normalizeIntegrity(exam?.integrity);
+    if (examIntegrity.strictMode && !normalizeIntegrity(existing.integrity).strictMode) {
+      existing.integrity = examIntegrity;
+      await existing.save();
     }
+    return { attempt: toSittingView(existing) };
+  }
+  if (existing) {
+    // Expired (or claimed by a crashed finalize): close it before any fresh
+    // gate counts attempts/payments, so per-session payment cannot be bypassed
+    // by letting a paid paper time out.
     await finalize(existing, new Date(existing.endsAt));
   }
+
+  await requireWritableSubscription(org._id);
+  const exam = await OrgExam.findOne({ _id: examId, organization: org._id, status: 'published' })
+    .select('+accessCode +accessCodeHash').lean();
+  if (!exam) throw new AppError(404, 'EXAM_NOT_FOUND', 'That exam does not exist.');
+
+  if (exam.mode === 'live') {
+    // Studio live_cbt, or the Student Pass perk that let the organiser publish it.
+    const ent = await entitlementsFor(org._id);
+    if (!ent.liveCbt) {
+      const { canUseLiveCbtPerk } = await import('./orgPerks.service.js');
+      const { Organization } = await import('../models/Organization.js');
+      const fullOrg = org.ownerUser ? org : await Organization.findById(org._id).select('ownerUser').lean();
+      if (!(await canUseLiveCbtPerk(fullOrg, exam._id))) assertFeature(ent, 'live_cbt');
+    }
+    assertLiveWindow(exam);
+  }
+  assertInvited(exam, user);
+  await assertAccessCode(exam, accessCode, user);
+  await requirePaidAccess(org, user, exam);
+
+  const count = await OrgAttempt.countDocuments({ organization: org._id, exam: exam._id, student: user._id });
 
   // A single-attempt exam caps this at one sitting whatever `attemptsAllowed`
   // says (unless retakes are allowed). Past the cap, one unused retake grant
@@ -452,7 +511,7 @@ const loadOwnAttempt = async (orgId, userId, attemptId) => {
 
 export const saveAnswer = async (orgId, userId, attemptId, { questionId, selectedIndex }) => {
   const attempt = await loadOwnAttempt(orgId, userId, attemptId);
-  if (attempt.status !== 'in_progress') {
+  if (attempt.status !== 'in_progress' || attempt.submittedAt) {
     throw new AppError(409, 'ATTEMPT_CLOSED', 'This paper has already been submitted.');
   }
   if (isExpired(attempt)) {
@@ -466,10 +525,36 @@ export const saveAnswer = async (orgId, userId, attemptId, { questionId, selecte
       throw new AppError(422, 'VALIDATION_ERROR', 'Choose one of the options on this question.');
     }
   }
-  const answer = attempt.answers.find((row) => String(row.question) === String(questionId));
-  if (answer) answer.selectedIndex = selectedIndex ?? null;
-  else attempt.answers.push({ question: question.question, selectedIndex: selectedIndex ?? null, correct: false });
-  await attempt.save();
+  // Positional atomic update, guarded by status + clock + finalize claim, so
+  // concurrent saves to different questions cannot clobber each other and a
+  // save racing submit/timeout is refused instead of acknowledged then lost.
+  const guard = {
+    _id: attempt._id,
+    organization: orgId,
+    student: userId,
+    status: 'in_progress',
+    endsAt: { $gt: new Date() },
+    $or: [{ submittedAt: null }, { submittedAt: { $exists: false } }],
+  };
+  let { matchedCount } = await OrgAttempt.updateOne(
+    { ...guard, 'answers.question': question.question },
+    { $set: { 'answers.$.selectedIndex': selectedIndex ?? null } },
+  );
+  if (!matchedCount) {
+    // Legacy attempt without a pre-created answer row: push, still guarded.
+    ({ matchedCount } = await OrgAttempt.updateOne(
+      { ...guard, 'answers.question': { $ne: question.question } },
+      { $push: { answers: { question: question.question, selectedIndex: selectedIndex ?? null, correct: false } } },
+    ));
+  }
+  if (!matchedCount) {
+    const current = await OrgAttempt.findById(attempt._id).select('status endsAt submittedAt').lean();
+    if (current && current.status === 'in_progress' && !current.submittedAt && isExpired(current)) {
+      await finalize(attempt, new Date(attempt.endsAt));
+      throw new AppError(409, 'EXAM_ENDED', 'Time is up. Your paper has been submitted.');
+    }
+    throw new AppError(409, 'ATTEMPT_CLOSED', 'This paper has already been submitted.');
+  }
   return { ok: true, questionId: String(questionId), selectedIndex: selectedIndex ?? null };
 };
 
@@ -553,8 +638,7 @@ export const recordIntegrityEvent = async (orgId, userId, attemptId, { type, off
 
     if (decision.action !== 'auto_submitted') return decision;
 
-    updated.autoSubmittedReason = 'focus_loss';
-    const finalized = await finalize(updated, new Date());
+    const finalized = await finalize(updated, new Date(), { autoSubmittedReason: 'focus_loss' });
     const exam = await OrgExam.findOne({ _id: updated.exam, organization: orgId }).lean();
     return { ...decision, result: toStudentResult(finalized, exam) };
   }

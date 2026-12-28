@@ -224,12 +224,18 @@ const cancelOtherActive = (organizationId, keepId) =>
   );
 
 const activate = async (payment) => {
-  const plan = await planOrThrow(payment.planKey);
+  // A plan made unavailable after payment must not strand activation: money was
+  // taken at the snapshot terms, so availability is a checkout gate, not here.
+  const plan = await PlanDefinition.findOne({ key: payment.planKey }).lean()
+    ?? { key: payment.planKey, priceMinor: payment.amountKobo, currency: payment.currency, entitlements: {} };
   const sub = await Subscription.findById(payment.subscription);
   if (!sub) throw new AppError(404, 'NOT_FOUND', 'Subscription not found.');
-  const now = new Date();
+  // The paid period runs from when the provider took the money, not from when
+  // a heal happens to run, so late activation never gifts a fresh 30 days.
+  const now = payment.paidAt ? new Date(payment.paidAt) : new Date();
   const isRenewalAfterActive =
-    payment.kind === 'renewal' && !sub.isTrial && sub.currentPeriodEnd && new Date(sub.currentPeriodEnd).getTime() > now.getTime();
+    payment.kind === 'renewal' && !sub.isTrial && sub.currentPeriodEnd && new Date(sub.currentPeriodEnd).getTime() > now.getTime()
+    && sub.lastPaymentId !== String(payment._id);
   const endsAt = isRenewalAfterActive
     ? new Date(new Date(sub.currentPeriodEnd).getTime() + PERIOD_MS)
     : new Date(now.getTime() + PERIOD_MS);
@@ -261,6 +267,48 @@ const activate = async (payment) => {
  * This finds the organisation's latest paid payment still inside its 30-day period and, when the
  * subscription does not already reflect it, runs the activation again. Safe to call repeatedly.
  */
+const ACTIVATION_LEASE_MS = 2 * 60_000;
+
+/** Activate a paid payment exactly once, under a short lease on the payment row. */
+const activateOnce = async (payment) => {
+  const current = await SubscriptionPayment.findById(payment._id);
+  if (!current || current.status !== 'paid') return Subscription.findById(payment.subscription);
+  if (current.activatedAt) return Subscription.findById(payment.subscription);
+  // Legacy paid rows predate the activation stamp and were activated by the old flow.
+  const raw = await SubscriptionPayment.collection.findOne(
+    { _id: current._id }, { projection: { activatedAt: 1 } },
+  ).catch(() => null);
+  if (raw && !('activatedAt' in raw)) {
+    const sub = await Subscription.findById(payment.subscription);
+    if (sub?.lastPaymentId === String(payment._id) && sub.status === 'active') {
+      await SubscriptionPayment.updateOne({ _id: current._id }, { $set: { activatedAt: current.paidAt ?? new Date() } });
+      return sub;
+    }
+  }
+  const now = new Date();
+  const stale = new Date(now.getTime() - ACTIVATION_LEASE_MS);
+  const claimed = await SubscriptionPayment.findOneAndUpdate(
+    {
+      _id: current._id, status: 'paid', activatedAt: null,
+      $or: [{ activationClaimedAt: null }, { activationClaimedAt: { $exists: false } }, { activationClaimedAt: { $lt: stale } }],
+    },
+    { $set: { activationClaimedAt: now } },
+    { new: true },
+  );
+  if (!claimed) return Subscription.findById(payment.subscription);
+  try {
+    const sub = await activate(claimed);
+    await SubscriptionPayment.updateOne(
+      { _id: claimed._id, status: 'paid' },
+      { $set: { activatedAt: now, activationClaimedAt: null } },
+    );
+    return sub;
+  } catch (error) {
+    await SubscriptionPayment.updateOne({ _id: claimed._id }, { $set: { activationClaimedAt: null } }).catch(() => {});
+    throw error;
+  }
+};
+
 export const healPaidSubscription = async (organizationId) => {
   const since = new Date(Date.now() - PERIOD_MS);
   const payment = await SubscriptionPayment.findOne({
@@ -271,28 +319,35 @@ export const healPaidSubscription = async (organizationId) => {
   }).sort({ paidAt: -1 });
   if (!payment) return null;
   const sub = await Subscription.findById(payment.subscription);
-  if (sub && sub.status === 'active' && sub.planKey === payment.planKey && sub.lastPaymentId === String(payment._id)) return null;
+  if (sub && sub.status === 'active' && sub.planKey === payment.planKey && sub.lastPaymentId === String(payment._id)) {
+    if (!payment.activatedAt) await activateOnce(payment).catch(() => null);
+    return null;
+  }
   // A later payment already moved the subscription on (renewal/upgrade): nothing to repair.
   if (sub && sub.lastPaymentId && sub.lastPaymentId !== String(payment._id)) {
     const last = await SubscriptionPayment.findById(sub.lastPaymentId).lean();
     if (last && last.paidAt && payment.paidAt && new Date(last.paidAt) >= new Date(payment.paidAt) && sub.status === 'active') return null;
   }
-  return activate(payment);
+  return activateOnce(payment);
 };
 
 const settlePaid = async (payment, { amountKobo, currency, paidAt, transferInstructions, channel, transactionId }) => {
   if (Number(amountKobo) !== Number(payment.amountKobo) || String(currency).toUpperCase() !== String(payment.currency).toUpperCase()) {
-    payment.status = 'failed';
-    await payment.save();
+    await SubscriptionPayment.updateOne(
+      { _id: payment._id, status: { $in: ['initialized', 'failed', 'abandoned'] } },
+      { $set: { status: 'failed' } },
+    );
     throw new AppError(409, 'PAYMENT_MISMATCH', 'The amount or currency confirmed by the provider does not match this payment.');
   }
   const claimed = await SubscriptionPayment.findOneAndUpdate(
-    { _id: payment._id, status: { $in: ['initialized', 'failed'] } },
+    { _id: payment._id, status: { $in: ['initialized', 'failed', 'abandoned'] } },
     {
       $set: {
         status: 'paid',
         paidAt: paidAt ?? new Date(),
         verifiedAt: new Date(),
+        activatedAt: null,
+        activationClaimedAt: null,
         ...(transferInstructions ? { transferInstructions } : {}),
         ...(channel ? { providerChannel: channel } : {}),
         ...(transactionId ? { providerTransactionId: String(transactionId) } : {}),
@@ -306,7 +361,7 @@ const settlePaid = async (payment, { amountKobo, currency, paidAt, transferInstr
     const sub = await Subscription.findById(payment.subscription);
     return { status: 'paid', duplicate: true, payment: current, subscription: sub };
   }
-  const sub = await activate(claimed);
+  const sub = await activateOnce(claimed);
   return { status: 'paid', duplicate: false, payment: claimed, subscription: sub };
 };
 
@@ -343,43 +398,49 @@ export const handleSubscriptionWebhook = async (rawBody, signature, body) => {
   }
   const type = body?.event;
   const reference = body?.data?.reference;
-  const eventId = body?.data?.id != null ? String(body.data.id) : null;
+  // Dedupe key includes the event type: charge.failed must never mask a later
+  // charge.success for the same transaction.
+  const eventId = body?.data?.id != null ? `${type}:${body.data.id}` : null;
   if (!type || !reference) return { ignored: true };
 
   const payment = await SubscriptionPayment.findOne({ reference });
   if (!payment) return { ignored: true };
   if (eventId && payment.processedEventIds?.includes(eventId)) {
+    if (payment.status === 'paid') await healPaidSubscription(payment.organization).catch(() => null);
     return { handled: true, duplicate: true, status: payment.status };
   }
 
-  // Persist any provider transfer details present on webhook payloads without activating.
   const transferInstructions = body?.data ? normalizePaystackTransferInstructions(body.data) : null;
-  if (transferInstructions || body?.data?.channel) {
-    const set = {};
-    if (transferInstructions && !payment.transferInstructions) set.transferInstructions = transferInstructions;
-    if (body?.data?.channel) set.providerChannel = String(body.data.channel);
-    if (eventId) set.processedEventIds = Array.from(new Set([...(payment.processedEventIds || []), eventId]));
-    if (Object.keys(set).length) await SubscriptionPayment.updateOne({ _id: payment._id }, { $set: set });
-  } else if (eventId) {
-    await SubscriptionPayment.updateOne({ _id: payment._id }, { $addToSet: { processedEventIds: eventId } });
-  }
+  // Persist transfer details without marking the event processed: the event is
+  // only recorded after its handler succeeds, so a throwing settle is retried
+  // by the provider instead of answered "duplicate" forever.
+  const meta = {};
+  if (transferInstructions && !payment.transferInstructions) meta.transferInstructions = transferInstructions;
+  if (body?.data?.channel) meta.providerChannel = String(body.data.channel);
+  if (Object.keys(meta).length) await SubscriptionPayment.updateOne({ _id: payment._id }, { $set: meta });
+
+  const markProcessed = async () => {
+    if (eventId) await SubscriptionPayment.updateOne({ _id: payment._id }, { $addToSet: { processedEventIds: eventId } });
+  };
 
   if (type === 'charge.failed') {
-    if (payment.status === 'initialized') {
-      payment.status = 'failed';
-      await payment.save();
-    }
-    return { handled: true, status: payment.status };
+    const failed = await SubscriptionPayment.findOneAndUpdate(
+      { _id: payment._id, status: 'initialized' },
+      { $set: { status: 'failed' } },
+      { new: true },
+    );
+    await markProcessed();
+    return { handled: true, status: failed?.status ?? payment.status };
   }
   if (type === 'refund.processed' || type === 'refund.success') {
-    if (payment.status === 'paid') {
-      payment.status = 'refunded';
-      await payment.save();
-    }
-    return { handled: true, status: payment.status };
+    const refunded = await SubscriptionPayment.findOneAndUpdate(
+      { _id: payment._id, status: 'paid' },
+      { $set: { status: 'refunded' } },
+      { new: true },
+    );
+    await markProcessed();
+    return { handled: true, status: refunded?.status ?? payment.status };
   }
-  // Bank transfer payments settle through charge.success. "I have paid" client claims must never
-  // activate; only provider-confirmed success reaches settlePaid.
   if (type !== 'charge.success') return { ignored: true };
 
   const result = await settlePaid(payment, {
@@ -390,9 +451,9 @@ export const handleSubscriptionWebhook = async (rawBody, signature, body) => {
     channel: body?.data?.channel,
     transactionId: body?.data?.id,
   });
+  await markProcessed();
   return { handled: true, duplicate: result.duplicate, status: result.status };
 };
-
 
 const assertPaymentInOrg = (payment, orgId) => {
   if (String(payment.organization) !== String(orgId)) {
@@ -416,10 +477,12 @@ export const getSubscriptionPaymentStatus = async (userId, { orgId, reference, r
     const sub = await Subscription.findById(payment.subscription);
     return { status: 'paid', duplicate: true, payment, subscription: sub, refreshed: false };
   }
-  if (payment.status === 'failed' || payment.status === 'refunded' || payment.status === 'abandoned') {
+  if (payment.status === 'refunded') {
     const sub = await Subscription.findById(payment.subscription);
     return { status: payment.status, payment, subscription: sub, refreshed: false };
   }
+  // failed/abandoned fall through to a provider re-check: a late bank transfer
+  // resurrects them through settlePaid's atomic claim.
 
   if (!refresh) {
     const sub = await Subscription.findById(payment.subscription);
@@ -437,10 +500,13 @@ export const getSubscriptionPaymentStatus = async (userId, { orgId, reference, r
     return { ...(await settlePaid(payment, provider)), refreshed: true };
   }
   if (provider.status === 'failed') {
-    payment.status = 'failed';
-    await payment.save();
+    const failed = await SubscriptionPayment.findOneAndUpdate(
+      { _id: payment._id, status: { $in: ['initialized', 'failed', 'abandoned'] } },
+      { $set: { status: 'failed' } },
+      { new: true },
+    );
     const sub = await Subscription.findById(payment.subscription);
-    return { status: 'failed', payment, subscription: sub, refreshed: true };
+    return { status: 'failed', payment: failed ?? payment, subscription: sub, refreshed: true };
   }
   const sub = await Subscription.findById(payment.subscription);
   return { status: 'pending', payment, subscription: sub, refreshed: true, providerStatus: provider.rawStatus ?? null };

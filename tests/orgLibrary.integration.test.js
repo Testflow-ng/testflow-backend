@@ -322,14 +322,15 @@ describe('Organisation Library: upload, student shelf, download and paid books (
     assert.equal(otherShelf.status, 200);
     assert.ok(otherShelf.json.items.every((b) => b.id !== freeBook.id));
 
-    // studentA's organisation cookie is valid, but it is not a member of orgB.
+    // studentA's organisation cookie is bound to orgA: replaying it on orgB is
+    // refused at authentication, before membership is even considered.
     const intruder = tenantClient(orgB.slug, studentA.t.jar);
     const refused = await intruder.call('GET', '/api/v1/public/library/books');
-    assert.equal(refused.status, 403, JSON.stringify(refused.json));
-    assert.equal(refused.json.error.code, 'NO_MEMBERSHIP');
+    assert.equal(refused.status, 401, JSON.stringify(refused.json));
+    assert.equal(refused.json.error.code, 'UNAUTHENTICATED');
 
     const crossBook = await intruder.call('GET', `/api/v1/public/library/books/${freeBook.id}/download`);
-    assert.equal(crossBook.status, 403);
+    assert.equal(crossBook.status, 401);
   });
 
   it('removing the file turns the download into DOWNLOAD_NOT_AVAILABLE, not a missing book', async () => {

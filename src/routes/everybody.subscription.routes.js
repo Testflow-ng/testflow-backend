@@ -28,7 +28,7 @@ const orgFromSub = asyncHandler(async (req, _res, next) => {
 router.post(
   '/organizations/:organizationId/subscriptions',
   authenticate,
-  requireOrgRole('owner', 'admin'),
+  requireOrgRole('owner'),
   orgCtrl.createSubscription,
 );
 
@@ -62,7 +62,7 @@ router.get(
 router.patch(
   '/organizations/:organizationId/subscriptions/:id',
   authenticate,
-  requireOrgRole('owner', 'admin'),
+  requireOrgRole('owner'),
   orgCtrl.updateSub,
 );
 
@@ -74,7 +74,7 @@ router.patch(
 router.post(
   '/organizations/:organizationId/subscriptions/:id/checkout',
   authenticate,
-  requireOrgRole('owner', 'admin'),
+  requireOrgRole('owner'),
   orgCtrl.checkout,
 );
 
@@ -107,7 +107,7 @@ router.get(
 router.post(
   '/organizations/:organizationId/subscriptions/:id/checkout/cancel',
   authenticate,
-  requireOrgRole('owner', 'admin'),
+  requireOrgRole('owner'),
   orgCtrl.cancelCheckout,
 );
 
@@ -131,7 +131,7 @@ router.post(
   '/subscriptions/:id/upgrade',
   authenticate,
   orgFromSub,
-  requireOrgRole('owner', 'admin'),
+  requireOrgRole('owner'),
   orgCtrl.upgradeSub,
 );
 
@@ -143,7 +143,7 @@ router.post(
   '/subscriptions/:id/renew',
   authenticate,
   orgFromSub,
-  requireOrgRole('owner', 'admin'),
+  requireOrgRole('owner'),
   orgCtrl.renewSub,
 );
 

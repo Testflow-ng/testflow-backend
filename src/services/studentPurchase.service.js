@@ -183,73 +183,140 @@ const mismatch = (purchase, payment) => ({
   actualCurrency: payment.currency ?? null,
 });
 
+const GRANT_LEASE_MS = 2 * 60_000;
+
 /**
- * Apply a verified successful payment exactly once. Returns the purchase either way.
- * `now` is injectable so expiry tests do not have to travel in time.
+ * Grant this purchase's entitlements exactly once, under a short lease.
+ * A paid purchase whose grant crashed (entitlementsGrantedAt still null) is
+ * healed by whoever notices first: status read, webhook redelivery, or a
+ * concurrent apply. Per-key, a row already naming this purchase is not
+ * extended again, so healing a partial grant only fills the missing keys.
+ */
+export const healPaidPurchase = async (purchase, now = new Date()) => {
+  if (!purchase || purchase.status !== 'paid' || purchase.entitlementsGrantedAt) return purchase;
+  // Legacy paid rows predate the grant stamp and were granted by the old flow;
+  // stamp them without granting again (a later stacked purchase must not make
+  // this heal extend duration a second time).
+  const raw = await StudentPurchase.collection.findOne(
+    { _id: purchase._id }, { projection: { entitlementsGrantedAt: 1 } },
+  ).catch(() => null);
+  if (raw && !('entitlementsGrantedAt' in raw)) {
+    return StudentPurchase.findOneAndUpdate(
+      { _id: purchase._id, status: 'paid' },
+      { $set: { entitlementsGrantedAt: purchase.paidAt ?? now } },
+      { new: true },
+    );
+  }
+  const stale = new Date(now.getTime() - GRANT_LEASE_MS);
+  const claimed = await StudentPurchase.findOneAndUpdate(
+    {
+      _id: purchase._id, status: 'paid', entitlementsGrantedAt: null,
+      $or: [{ grantClaimedAt: null }, { grantClaimedAt: { $exists: false } }, { grantClaimedAt: { $lt: stale } }],
+    },
+    { $set: { grantClaimedAt: now } },
+    { new: true },
+  );
+  if (!claimed) return StudentPurchase.findById(purchase._id);
+  try {
+    for (const key of claimed.planSnapshot.entitlementKeys) {
+      const row = await StudentEntitlement.findOne({ user: claimed.user, key }).lean();
+      if (row?.purchase && String(row.purchase) === String(claimed._id)) continue;
+      await grantEntitlement({
+        userId: claimed.user,
+        key,
+        source: 'purchase',
+        planKey: claimed.planKey,
+        purchaseId: claimed._id,
+        durationDays: claimed.planSnapshot.durationDays,
+        now,
+      });
+    }
+    const done = await StudentPurchase.findOneAndUpdate(
+      { _id: claimed._id, status: 'paid' },
+      { $set: { entitlementsGrantedAt: now, grantClaimedAt: null } },
+      { new: true },
+    );
+    return done ?? claimed;
+  } catch (error) {
+    await StudentPurchase.updateOne({ _id: claimed._id }, { $set: { grantClaimedAt: null } }).catch(() => {});
+    throw error;
+  }
+};
+
+/**
+ * Apply a verified successful payment exactly once. The transition to `paid`
+ * is an atomic claim from initialized/failed/abandoned (a late bank transfer
+ * resurrects a failed/abandoned row; refunded is terminal), so concurrent
+ * webhook + status refresh cannot stack duration twice. Only the claim
+ * winner grants, via the lease above. `now` is injectable for tests.
  */
 export const applyVerifiedPayment = async ({ purchase, payment, now = new Date() }) => {
-  if (purchase.status === 'paid') return purchase; // already applied, never re-grant
+  if (purchase.status === 'refunded') return purchase;
+  if (purchase.status === 'paid') return healPaidPurchase(purchase, now);
 
-  // Persist any provider-returned transfer/channel metadata without granting entitlements.
   const instructions = payment?.transferInstructions ?? normalizePaystackTransferInstructions(payment?.raw ?? payment);
-  if (instructions && !purchase.transferInstructions) purchase.transferInstructions = instructions;
-  if (payment?.channel) purchase.providerChannel = String(payment.channel);
-  if (payment?.transactionId) purchase.providerTransactionId = String(payment.transactionId);
+  const meta = {};
+  if (instructions && !purchase.transferInstructions) meta.transferInstructions = instructions;
+  if (payment?.channel) meta.providerChannel = String(payment.channel);
+  if (payment?.transactionId) meta.providerTransactionId = String(payment.transactionId);
 
   if (payment.status !== 'success') {
-    purchase.status = payment.status === 'pending' ? 'initialized' : 'failed';
-    purchase.verifiedAt = now;
-    await purchase.save();
-    return purchase;
+    const next = payment.status === 'pending' ? 'initialized' : 'failed';
+    const updated = await StudentPurchase.findOneAndUpdate(
+      { _id: purchase._id, status: { $in: ['initialized', 'failed', 'abandoned'] } },
+      { $set: { ...meta, status: next, verifiedAt: now } },
+      { new: true },
+    );
+    return updated ?? StudentPurchase.findById(purchase._id);
   }
 
   if (Number(payment.amountKobo) !== Number(purchase.amountKobo) || String(payment.currency).toUpperCase() !== String(purchase.currency).toUpperCase()) {
-    purchase.status = 'failed';
-    purchase.mismatch = mismatch(purchase, payment);
-    purchase.verifiedAt = now;
-    await purchase.save();
+    await StudentPurchase.updateOne(
+      { _id: purchase._id, status: { $in: ['initialized', 'failed', 'abandoned'] } },
+      { $set: { ...meta, status: 'failed', mismatch: mismatch(purchase, payment), verifiedAt: now } },
+    );
     throw new AppError(409, 'PAYMENT_MISMATCH', 'The payment does not match this purchase.');
   }
 
-  purchase.status = 'paid';
-  purchase.paidAt = payment.paidAt ?? now;
-  purchase.providerTransactionId = payment.transactionId ?? purchase.providerTransactionId;
-  purchase.verifiedAt = now;
-  purchase.mismatch = null;
-  await purchase.save();
-
-  for (const key of purchase.planSnapshot.entitlementKeys) {
-    await grantEntitlement({
-      userId: purchase.user,
-      key,
-      source: 'purchase',
-      planKey: purchase.planKey,
-      purchaseId: purchase._id,
-      durationDays: purchase.planSnapshot.durationDays,
-      now,
-    });
+  const claimed = await StudentPurchase.findOneAndUpdate(
+    { _id: purchase._id, status: { $in: ['initialized', 'failed', 'abandoned'] } },
+    {
+      $set: {
+        ...meta,
+        status: 'paid',
+        paidAt: payment.paidAt ?? now,
+        providerTransactionId: payment.transactionId ?? purchase.providerTransactionId,
+        verifiedAt: now,
+        mismatch: null,
+        entitlementsGrantedAt: null,
+        grantClaimedAt: null,
+      },
+    },
+    { new: true },
+  );
+  if (!claimed) {
+    const current = await StudentPurchase.findById(purchase._id);
+    return current?.status === 'paid' ? healPaidPurchase(current, now) : current;
   }
 
-  // Send confirmation email asynchronously (never blocks the API response)
-  User.findById(purchase.user)
+  const granted = await healPaidPurchase(claimed, now);
+
+  User.findById(granted.user)
     .then((user) => {
-      if (user && user.email) {
-        return sendStudentPaymentSuccessEmail({ user, purchase });
-      }
+      if (user && user.email) return sendStudentPaymentSuccessEmail({ user, purchase: granted });
+      return null;
     })
-    .catch((err) => {
-      logger.error('[payment-email] Failed to send receipt email:', err);
-    });
+    .catch((err) => logger.error('[payment-email] Failed to send receipt email:', err));
 
   await AuditLog.create({
-    actor: purchase.user,
+    actor: granted.user,
     action: 'AD_FREE_PURCHASE_VERIFIED',
-    targetId: purchase._id,
+    targetId: granted._id,
     targetType: 'StudentPurchase',
-    metadata: { reference: purchase.reference, planKey: purchase.planKey, amountKobo: purchase.amountKobo, currency: purchase.currency },
-  });
+    metadata: { reference: granted.reference, planKey: granted.planKey, amountKobo: granted.amountKobo, currency: granted.currency },
+  }).catch((err) => logger.error('[payment] audit failed', err));
 
-  return purchase;
+  return granted;
 };
 
 /**
@@ -269,13 +336,19 @@ export const getStatus = async ({ user, reference = null, refresh = true, now = 
   if (!purchase) throw new AppError(404, 'PURCHASE_NOT_FOUND', 'Purchase not found.');
 
   const provider = providerOrNull();
-  const shouldRefresh = refresh && purchase.status === 'initialized' && purchase.provider === 'paystack' && provider;
+  // Re-verify terminal-but-unpaid rows too: a bank transfer that lands after
+  // abandon/failure must still grant. Refunded never resurrects.
+  const shouldRefresh = refresh && ['initialized', 'failed', 'abandoned'].includes(purchase.status)
+    && purchase.provider === 'paystack' && provider;
+  let current = purchase;
   if (shouldRefresh) {
     const payment = await (typeof provider.fetch === 'function' ? provider.fetch(reference) : provider.verify(reference));
-    await applyVerifiedPayment({ purchase, payment, now });
+    current = await applyVerifiedPayment({ purchase, payment, now });
+  } else if (purchase.status === 'paid') {
+    current = await healPaidPurchase(purchase, now);
   }
 
-  return { entitlements: await studentEntitlements(user._id, { now }), purchase };
+  return { entitlements: await studentEntitlements(user._id, { now }), purchase: current };
 };
 
 /** Safe checkout/purchase recovery by reference for the owning student. Never creates a new provider transaction. */
@@ -380,16 +453,24 @@ export const handleWebhook = async ({ rawBody, signature, body, now = new Date()
     { $addToSet: { processedEventIds: eventId } },
     { new: true },
   );
-  if (!claimed) return { duplicate: true, reference: parsed.reference };
+  if (!claimed) {
+    const current = await StudentPurchase.findById(purchase._id);
+    if (current?.status === 'paid') await healPaidPurchase(current, now);
+    return { duplicate: true, reference: parsed.reference };
+  }
 
   try {
-    if (parsed.type === 'refund.processed') {
-      claimed.status = 'refunded';
-      claimed.refundedAt = now;
-      claimed.revokedReason = 'refund';
-      await claimed.save();
-      await revokePurchaseEntitlements(claimed, 'refund');
-      return { refunded: true, reference: claimed.reference };
+    if (parsed.type === 'refund.processed' || parsed.type === 'refund.success') {
+      // Only a paid purchase can be refunded; a refund event for an unpaid row
+      // must not block a later verified success from granting.
+      const refunded = await StudentPurchase.findOneAndUpdate(
+        { _id: claimed._id, status: 'paid' },
+        { $set: { status: 'refunded', refundedAt: now, revokedReason: 'refund' } },
+        { new: true },
+      );
+      if (!refunded) return { ignored: true, reference: claimed.reference };
+      await revokePurchaseEntitlements(refunded, 'refund');
+      return { refunded: true, reference: refunded.reference };
     }
 
     // Never trust the webhook amount: re-verify with the provider before granting anything.

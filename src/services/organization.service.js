@@ -35,25 +35,46 @@ const timingSafeEqual = (a, b) => {
   return ab.length === bb.length && crypto.timingSafeEqual(ab, bb);
 };
 
-export const orgView = (org) => ({
+const maskAccount = (value) => (value ? `****${String(value).slice(-4)}` : null);
+
+/**
+ * Role-scoped organisation view. Payout bank details are owner-only in full;
+ * admins see them masked, and students/examiners see only that a payout is
+ * active. Default (no role) is the safest view.
+ */
+export const orgView = (org, role = null) => ({
   id: String(org._id ?? org.id),
   name: org.name,
   slug: org.slug,
   status: org.status,
   joinPolicy: org.joinPolicy ?? 'invite_only',
-  contactEmail: org.contactEmail ?? null,
+  contactEmail: role === 'owner' || role === 'admin' ? (org.contactEmail ?? null) : null,
   timezone: org.timezone ?? null,
-  payout: {
-    bankCode: org.payout?.bankCode ?? null,
-    accountNumber: org.payout?.accountNumber ?? null,
-    accountName: org.payout?.accountName ?? null,
-    businessName: org.payout?.businessName ?? null,
-    status: org.payout?.status ?? 'none',
-    subaccountCode: org.payout?.subaccountCode ?? null,
-    // 'direct': paid straight to the bank by Paystack. 'wallet': held by Testflow until the owner withdraws.
-    mode: payoutMode(),
-    platformPercent: org.payout?.platformPercent ?? 5,
-  },
+  payout: role === 'owner'
+    ? {
+      bankCode: org.payout?.bankCode ?? null,
+      accountNumber: org.payout?.accountNumber ?? null,
+      accountNumberMasked: maskAccount(org.payout?.accountNumber),
+      accountName: org.payout?.accountName ?? null,
+      businessName: org.payout?.businessName ?? null,
+      status: org.payout?.status ?? 'none',
+      subaccountCode: org.payout?.subaccountCode ?? null,
+      mode: payoutMode(),
+      platformPercent: org.payout?.platformPercent ?? 5,
+    }
+    : role === 'admin'
+      ? {
+        bankCode: org.payout?.bankCode ?? null,
+        accountNumber: maskAccount(org.payout?.accountNumber),
+        accountNumberMasked: maskAccount(org.payout?.accountNumber),
+        accountName: org.payout?.accountName ?? null,
+        status: org.payout?.status ?? 'none',
+        mode: payoutMode(),
+      }
+      : {
+        status: org.payout?.status ?? 'none',
+        mode: payoutMode(),
+      },
   createdAt: org.createdAt ?? null,
   updatedAt: org.updatedAt ?? null,
 });
@@ -132,8 +153,8 @@ export const listMyOrganizations = async (userId, { page = 1, limit = 20 } = {})
   const skip = (page - 1) * limit;
   // Repair owned orgs first so a missing/demoted owner membership cannot
   // hide the workspace. This list feeds the organisation console, so it
-  // only returns staff memberships: student/examiner rows must never be
-  // picked as the workspace and then fail every management call with 403.
+  // only returns staff memberships (owner/admin/examiner): student rows must
+  // never be picked as the workspace and then fail every management call.
   const owned = await Organization.find({ ownerUser: userId }).select('_id ownerUser').lean();
   await Promise.all(owned.map((org) => ensureOwnerMembership(org, userId)));
   const staffFilter = { user: userId, status: 'active', role: { $in: ORG_STAFF_ROLES } };
@@ -146,7 +167,7 @@ export const listMyOrganizations = async (userId, { page = 1, limit = 20 } = {})
     .lean();
   const total = await OrgMembership.countDocuments(staffFilter);
   return {
-    items: memberships.filter((m) => m.organization).map((m) => ({ ...orgView(m.organization), myRole: m.role })),
+    items: memberships.filter((m) => m.organization).map((m) => ({ ...orgView(m.organization, m.role), myRole: m.role })),
     page, limit, total,
   };
 };
@@ -223,6 +244,9 @@ export const updateMember = async (org, caller, memberId, { role, status }, req)
   }
   if (role === 'admin' && caller.role !== 'owner') {
     throw new AppError(403, 'FORBIDDEN', 'Only owners can assign the admin role.');
+  }
+  if (target.role === 'admin' && caller.role !== 'owner') {
+    throw new AppError(403, 'FORBIDDEN', 'Only owners can change another admin.');
   }
   if (role === 'owner') throw new AppError(422, 'VALIDATION_ERROR', 'Ownership transfer is not supported yet.');
   const patch = {};

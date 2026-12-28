@@ -13,7 +13,7 @@ const router = Router();
 const advertiser = [authenticate, requireMembership('ads')];
 
 // In-memory (never written to disk); hard ceiling 2 MB, one file, field "image".
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 2 * 1024 * 1024, files: 1, fields: 0 } });
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 2 * 1024 * 1024, files: 1, fields: 0, fieldSize: 64 * 1024, fieldNameSize: 100 } });
 const imageUpload = (req, res, next) =>
   upload.single('image')(req, res, (err) => {
     if (!err) return next();

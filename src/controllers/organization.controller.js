@@ -9,7 +9,7 @@ import { emailOrgInvitation, inviteLink } from '../services/orgNotify.service.js
 
 export const create = asyncHandler(async (req, res) => {
   const org = await orgs.createOrganization(req.user, req.body, req);
-  res.status(201).json({ organization: orgs.orgView(org), myRole: 'owner' });
+  res.status(201).json({ organization: orgs.orgView(org, 'owner'), myRole: 'owner' });
 });
 
 export const listMine = asyncHandler(async (req, res) => {
@@ -17,12 +17,12 @@ export const listMine = asyncHandler(async (req, res) => {
 });
 
 export const get = asyncHandler(async (req, res) => {
-  res.json({ organization: orgs.orgView(req.org), myRole: req.orgMembership.role });
+  res.json({ organization: orgs.orgView(req.org, req.orgMembership.role), myRole: req.orgMembership.role });
 });
 
 export const patch = asyncHandler(async (req, res) => {
   const updated = await orgs.updateOrganization(req.org, req.body, req);
-  res.json({ organization: orgs.orgView(updated) });
+  res.json({ organization: orgs.orgView(updated, req.orgMembership.role) });
 });
 
 export const listMembers = asyncHandler(async (req, res) => {

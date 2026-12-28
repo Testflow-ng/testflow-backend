@@ -175,7 +175,7 @@ describe('Everybody phase 1 — organizations (integration)', { skip }, () => {
     const owner = await registerLogin();
     const orgId = (await mkOrg(owner.c)).json.organization.id;
 
-    // Examiner membership must not surface as a manageable workspace.
+    // Examiner membership surfaces as a workspace with examiner scope.
     const examiner = await registerLogin();
     const inv = await owner.c.call('POST', `/api/v1/everybody/organizations/${orgId}/invitations`, {
       body: { email: examiner.email, role: 'examiner' },
@@ -183,11 +183,12 @@ describe('Everybody phase 1 — organizations (integration)', { skip }, () => {
     assert.equal((await examiner.c.call('POST', '/api/v1/everybody/invitations/accept', { body: { token: inv.json.token } })).status, 201);
     const examinerList = await examiner.c.call('GET', '/api/v1/everybody/organizations');
     assert.equal(examinerList.status, 200);
-    assert.ok(!examinerList.json.items.some((o) => o.id === orgId));
-    // Examiner still cannot create exams.
+    assert.ok(examinerList.json.items.some((o) => o.id === orgId && o.myRole === 'examiner'));
+    // Examiner can create exams, but not touch money/students.
     assert.equal((await examiner.c.call('POST', `/api/v1/everybody/organizations/${orgId}/exams`, {
-      body: { title: 'Nope', durationMinutes: 30 },
-    })).status, 403);
+      body: { title: 'Examiner paper', durationMinutes: 30 },
+    })).status, 201);
+    assert.equal((await examiner.c.call('GET', `/api/v1/everybody/organizations/${orgId}/earnings`)).status, 403);
 
     // Simulate the broken production row: ownerUser intact, membership demoted.
     const { OrgMembership } = await import('../src/models/OrgMembership.js');

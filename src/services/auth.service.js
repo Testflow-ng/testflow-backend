@@ -125,7 +125,7 @@ export const resetPassword = async (rawToken, password) => {
   const user = await User.findOne({
     passwordResetTokenHash: hashToken(rawToken),
     passwordResetExpires: { $gt: new Date() },
-  }).select('+passwordResetTokenHash +passwordResetExpires +tokenVersion');
+  }).select('+passwordResetTokenHash +passwordResetExpires +tokenVersion +orgTokenVersion');
   if (!user) {
     throw new AppError(400, 'INVALID_OR_EXPIRED_TOKEN', 'This reset link is invalid or has expired.');
   }
@@ -133,6 +133,7 @@ export const resetPassword = async (rawToken, password) => {
   user.passwordResetTokenHash = undefined;
   user.passwordResetExpires = undefined;
   user.tokenVersion = (user.tokenVersion ?? 0) + 1; // sign out all existing sessions
+  user.orgTokenVersion = (user.orgTokenVersion ?? 0) + 1; // org-site sessions too
   await user.save();
   return user;
 };
@@ -195,7 +196,7 @@ export const updateUtmeData = async (userId, data) => {
 };
 
 export const changePassword = async (userId, { currentPassword, newPassword }) => {
-  const user = await User.findById(userId).select('+passwordHash +tokenVersion');
+  const user = await User.findById(userId).select('+passwordHash +tokenVersion +orgTokenVersion');
   if (!user) {
     throw new AppError(404, 'USER_NOT_FOUND', 'User not found.');
   }
@@ -207,6 +208,7 @@ export const changePassword = async (userId, { currentPassword, newPassword }) =
 
   user.passwordHash = newPassword;
   user.tokenVersion = (user.tokenVersion ?? 0) + 1;
+  user.orgTokenVersion = (user.orgTokenVersion ?? 0) + 1;
   await user.save();
   return user;
 };

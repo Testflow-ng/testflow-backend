@@ -330,12 +330,13 @@ export const resetUserPassword = asyncHandler(async (req, res) => {
     throw new AppError(422, 'INVALID_INPUT', 'Password must be at least 8 characters.');
   }
 
-  const user = await User.findById(req.params.id).select('+tokenVersion');
+  const user = await User.findById(req.params.id).select('+tokenVersion +orgTokenVersion');
   if (!user) throw new AppError(404, 'USER_NOT_FOUND', 'User not found.');
   assertCanActOnUser(req.user, user);
 
   user.passwordHash = password; // pre-save hook hashes it
   user.tokenVersion = (user.tokenVersion ?? 0) + 1; // invalidate all sessions
+  user.orgTokenVersion = (user.orgTokenVersion ?? 0) + 1; // org-site sessions too
   await user.save();
 
   await auditService.recordAction({
@@ -350,7 +351,7 @@ export const resetUserPassword = asyncHandler(async (req, res) => {
 });
 
 export const toggleUserStatus = asyncHandler(async (req, res) => {
-  const user = await User.findById(req.params.id).select('+tokenVersion');
+  const user = await User.findById(req.params.id).select('+tokenVersion +orgTokenVersion');
   if (!user) throw new AppError(404, 'USER_NOT_FOUND', 'User not found.');
   assertCanActOnUser(req.user, user);
 
@@ -360,6 +361,7 @@ export const toggleUserStatus = asyncHandler(async (req, res) => {
   user.status = suspending ? 'suspended' : 'active';
   user.suspendedAt = suspending ? new Date() : null;
   user.tokenVersion = (user.tokenVersion ?? 0) + 1;
+  user.orgTokenVersion = (user.orgTokenVersion ?? 0) + 1;
   await user.save();
 
   await auditService.recordAction({

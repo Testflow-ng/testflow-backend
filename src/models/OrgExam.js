@@ -48,7 +48,10 @@ const orgExamSchema = new mongoose.Schema(
     questionIds: { type: [mongoose.Schema.Types.ObjectId], ref: 'OrgQuestion', default: [] },
 
     access: { type: String, enum: ['link', 'invited', 'code'], default: 'link' },
-    accessCode: { type: String, trim: true, maxlength: 20, default: '' },
+    // Legacy plaintext code (pre-hash rows only). New writes store only the hash below
+    // and clear this; a successful legacy sign-in migrates the row.
+    accessCode: { type: String, trim: true, maxlength: 20, default: '', select: false },
+    accessCodeHash: { type: String, trim: true, default: null, select: false },
     // With access 'invited': the email addresses allowed to see and sit this exam. Emails, not accounts,
     // so a student can be listed before they sign up.
     allowedEmails: { type: [String], default: [] },
