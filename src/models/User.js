@@ -68,6 +68,10 @@ const userSchema = new mongoose.Schema(
 
     // Bumped on logout / password reset to invalidate all outstanding JWTs.
     tokenVersion: { type: Number, default: 0, select: false },
+    // Separate revocation counter for organisation-site sessions. Bumped on password
+    // change/reset and suspension, but NOT on a main-site logout, so the two session
+    // families stay independent while both remain revocable.
+    orgTokenVersion: { type: Number, default: 0, select: false },
     lastLoginAt: { type: Date },
   },
   { timestamps: true },
@@ -102,6 +106,7 @@ userSchema.set('toJSON', {
     delete ret.passwordResetTokenHash;
     delete ret.passwordResetExpires;
     delete ret.tokenVersion;
+    delete ret.orgTokenVersion;
     return ret;
   },
 });

@@ -63,29 +63,34 @@ const requireStudio = async (orgId) => {
 
 const settle = async (payment, verified) => {
   if (payment.status === 'paid') return { payment, duplicate: true, access: true };
-  if (payment.status === 'refunded' || payment.status === 'failed') {
+  // Refunded is terminal; failed is not: a late bank-transfer success resurrects it.
+  if (payment.status === 'refunded') {
     return { payment, duplicate: false, access: false };
   }
   if (verified.status !== 'success') {
     if (verified.status === 'failed') {
-      payment.status = 'failed';
-      payment.failureReason = 'provider_failed';
-      await payment.save();
+      const failed = await OrgPayment.findOneAndUpdate(
+        { _id: payment._id, status: { $in: ['initialized', 'failed'] } },
+        { $set: { status: 'failed', failureReason: 'provider_failed' } },
+        { new: true },
+      );
+      return { payment: failed ?? payment, duplicate: false, access: false };
     }
     return { payment, duplicate: false, access: false };
   }
 
   if (Number(verified.amountKobo) !== Number(payment.grossKobo) || String(verified.currency).toUpperCase() !== String(payment.currency).toUpperCase()) {
-    payment.status = 'failed';
-    payment.failureReason = 'amount_or_currency_mismatch';
-    await payment.save();
+    await OrgPayment.updateOne(
+      { _id: payment._id, status: { $in: ['initialized', 'failed'] } },
+      { $set: { status: 'failed', failureReason: 'amount_or_currency_mismatch' } },
+    );
     throw new AppError(409, 'PAYMENT_MISMATCH', 'The amount or currency confirmed by the provider does not match this payment.');
   }
 
   const percent = await getPlatformPercent();
   const platformFeeKobo = Math.round((payment.grossKobo * percent) / 100);
   const claimed = await OrgPayment.findOneAndUpdate(
-    { _id: payment._id, status: { $in: ['initialized'] } },
+    { _id: payment._id, status: { $in: ['initialized', 'failed'] } },
     {
       $set: {
         status: 'paid',
@@ -149,7 +154,11 @@ export const initializeExamCheckout = async (org, student, examId, { idempotency
       organization: org._id,
       exam: exam._id,
       student: student._id,
-      status: { $in: ['submitted', 'timed_out'] },
+      $or: [
+        { status: { $in: ['submitted', 'timed_out'] } },
+        // Letting a paid paper expire is a completed sitting for payment purposes.
+        { status: 'in_progress', endsAt: { $lte: new Date() } },
+      ],
     });
     if (paidCount > completedAttempts) {
       const latestPaid = await OrgPayment.findOne({
@@ -352,7 +361,7 @@ export const verifyExamPayment = async (orgId, studentId, reference) => {
   const payment = await OrgPayment.findOne({ organization: orgId, student: studentId, reference });
   if (!payment) throw new AppError(404, 'PAYMENT_NOT_FOUND', 'That payment does not exist.');
   if (payment.status === 'paid') return { payment: paymentView(payment), access: true, duplicate: true };
-  if (payment.status === 'refunded' || payment.status === 'failed') {
+  if (payment.status === 'refunded') {
     return { payment: paymentView(payment), access: false, duplicate: false };
   }
   const verified = await verifyOrgTransaction(reference);
@@ -382,20 +391,23 @@ export const handleOrgPaymentWebhook = async (rawBody, signature, body) => {
   if (!payment) return { ignored: true };
 
   if (event.type === 'charge.failed') {
-    if (payment.status === 'initialized') {
-      payment.status = 'failed';
-      payment.failureReason = 'provider_failed';
-      await payment.save();
-    }
-    return { handled: true, status: payment.status };
+    const failed = await OrgPayment.findOneAndUpdate(
+      { _id: payment._id, status: 'initialized' },
+      { $set: { status: 'failed', failureReason: 'provider_failed' } },
+      { new: true },
+    );
+    return { handled: true, status: failed?.status ?? payment.status };
   }
 
   if (event.type === 'refund.processed' || event.type === 'refund.success') {
     if (payment.status === 'refunded') return { handled: true, duplicate: true, status: 'refunded' };
-    payment.status = 'refunded';
-    payment.refundedAt = new Date();
-    payment.refundReference = event.refundReference ?? event.reference;
-    await payment.save();
+    // Only a paid payment can be refunded; never block a later success.
+    const refunded = await OrgPayment.findOneAndUpdate(
+      { _id: payment._id, status: 'paid' },
+      { $set: { status: 'refunded', refundedAt: new Date(), refundReference: event.refundReference ?? event.reference } },
+      { new: true },
+    );
+    if (!refunded) return { handled: true, ignored: true, status: payment.status };
     return { handled: true, status: 'refunded' };
   }
 
@@ -413,10 +425,10 @@ export const refundOrgPayment = async (paymentId, reason = '') => {
   if (!payment) throw new AppError(404, 'PAYMENT_NOT_FOUND', 'That payment does not exist.');
   if (payment.status !== 'paid') throw new AppError(409, 'PAYMENT_NOT_REFUNDABLE', 'Only a paid payment can be refunded.');
   const refund = await refundOrgTransaction({ reference: payment.reference, amountKobo: payment.grossKobo });
-  payment.status = 'refunded';
-  payment.refundedAt = new Date();
-  payment.refundReference = refund.refundId || null;
-  payment.failureReason = reason || null;
-  await payment.save();
-  return paymentView(payment);
+  const updated = await OrgPayment.findOneAndUpdate(
+    { _id: payment._id, status: 'paid' },
+    { $set: { status: 'refunded', refundedAt: new Date(), refundReference: refund.refundId || null, failureReason: reason || null } },
+    { new: true },
+  );
+  return paymentView(updated ?? payment);
 };

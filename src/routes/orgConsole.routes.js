@@ -59,6 +59,10 @@ import {
 const router = Router();
 
 const staff = requireOrgRole('owner', 'admin');
+// Examiners run exams: papers, questions, banks, results and flags. Not
+// students, community, library, money or domains.
+const examinerStaff = requireOrgRole('owner', 'admin', 'examiner');
+const ownerOnly = requireOrgRole('owner');
 
 /** Image intake is cheap per request but expensive per byte; cap it per organiser. */
 const imageLimit = sharedRateLimit({
@@ -83,7 +87,7 @@ router.get(
   authenticate,
   validate(orgSubscriptionSchema),
   orgFromQuery,
-  staff,
+  examinerStaff,
   org.getSubscription,
 );
 router.get(
@@ -91,43 +95,43 @@ router.get(
   authenticate,
   validate(orgSubscriptionPaymentsSchema),
   orgFromQuery,
-  staff,
+  examinerStaff,
   org.listSubscriptionPayments,
 );
 
 /* --- exams --- */
 
-router.get('/organizations/:organizationId/exams', authenticate, validate(orgExamListSchema), staff, org.listExams);
-router.post('/organizations/:organizationId/exams', authenticate, validate(orgExamCreateSchema), staff, org.createExam);
-router.get('/organizations/:organizationId/exams/:examId', authenticate, validate(orgExamParamSchema), staff, org.getExam);
-router.patch('/organizations/:organizationId/exams/:examId', authenticate, validate(orgExamUpdateSchema), staff, org.updateExam);
-router.delete('/organizations/:organizationId/exams/:examId', authenticate, validate(orgExamParamSchema), staff, org.deleteExam);
-router.get('/organizations/:organizationId/exams/:examId/questions', authenticate, validate(orgExamParamSchema), staff, org.getExamQuestions);
-router.put('/organizations/:organizationId/exams/:examId/questions', authenticate, validate(orgExamQuestionsSchema), staff, org.setExamQuestions);
-router.get('/organizations/:organizationId/exams/:examId/results', authenticate, validate(orgExamResultsSchema), staff, org.getExamResults);
-router.get('/organizations/:organizationId/exams/:examId/results.csv', authenticate, validate(orgExamParamSchema), staff, org.downloadExamResults);
-router.get('/organizations/:organizationId/exams/:examId/live', authenticate, validate(orgExamParamSchema), staff, org.getExamLive);
-router.get('/organizations/:organizationId/attempts/:attemptId', authenticate, validate(orgAttemptParamSchema), staff, org.getAttempt);
-router.post('/organizations/:organizationId/exams/:examId/publish', authenticate, validate(orgExamParamSchema), staff, org.publishExam);
-router.post('/organizations/:organizationId/exams/:examId/unpublish', authenticate, validate(orgExamParamSchema), staff, org.unpublishExam);
-router.post('/organizations/:organizationId/exams/:examId/retake-grants', authenticate, validate(orgRetakeGrantSchema), staff, org.grantRetake);
+router.get('/organizations/:organizationId/exams', authenticate, validate(orgExamListSchema), examinerStaff, org.listExams);
+router.post('/organizations/:organizationId/exams', authenticate, validate(orgExamCreateSchema), examinerStaff, org.createExam);
+router.get('/organizations/:organizationId/exams/:examId', authenticate, validate(orgExamParamSchema), examinerStaff, org.getExam);
+router.patch('/organizations/:organizationId/exams/:examId', authenticate, validate(orgExamUpdateSchema), examinerStaff, org.updateExam);
+router.delete('/organizations/:organizationId/exams/:examId', authenticate, validate(orgExamParamSchema), examinerStaff, org.deleteExam);
+router.get('/organizations/:organizationId/exams/:examId/questions', authenticate, validate(orgExamParamSchema), examinerStaff, org.getExamQuestions);
+router.put('/organizations/:organizationId/exams/:examId/questions', authenticate, validate(orgExamQuestionsSchema), examinerStaff, org.setExamQuestions);
+router.get('/organizations/:organizationId/exams/:examId/results', authenticate, validate(orgExamResultsSchema), examinerStaff, org.getExamResults);
+router.get('/organizations/:organizationId/exams/:examId/results.csv', authenticate, validate(orgExamParamSchema), examinerStaff, org.downloadExamResults);
+router.get('/organizations/:organizationId/exams/:examId/live', authenticate, validate(orgExamParamSchema), examinerStaff, org.getExamLive);
+router.get('/organizations/:organizationId/attempts/:attemptId', authenticate, validate(orgAttemptParamSchema), examinerStaff, org.getAttempt);
+router.post('/organizations/:organizationId/exams/:examId/publish', authenticate, validate(orgExamParamSchema), examinerStaff, org.publishExam);
+router.post('/organizations/:organizationId/exams/:examId/unpublish', authenticate, validate(orgExamParamSchema), examinerStaff, org.unpublishExam);
+router.post('/organizations/:organizationId/exams/:examId/retake-grants', authenticate, validate(orgRetakeGrantSchema), examinerStaff, org.grantRetake);
 
 /* --- questions --- */
 
-router.get('/organizations/:organizationId/questions', authenticate, validate(orgQuestionListSchema), staff, org.listQuestions);
-router.post('/organizations/:organizationId/questions/bulk', authenticate, validate(orgQuestionBulkSchema), staff, org.bulkQuestions);
+router.get('/organizations/:organizationId/questions', authenticate, validate(orgQuestionListSchema), examinerStaff, org.listQuestions);
+router.post('/organizations/:organizationId/questions/bulk', authenticate, validate(orgQuestionBulkSchema), examinerStaff, org.bulkQuestions);
 router.get(
   '/organizations/:organizationId/questions/import/template',
   authenticate,
   validate(orgQuestionImportTemplateSchema),
-  staff,
+  examinerStaff,
   org.downloadQuestionTemplate,
 );
 router.post(
   '/organizations/:organizationId/questions/import',
   authenticate,
   validate(orgQuestionImportSchema),
-  staff,
+  examinerStaff,
   imageLimit,
   singleImport('file'),
   org.importQuestions,
@@ -136,7 +140,7 @@ router.post(
   '/organizations/:organizationId/questions/import/with-images',
   authenticate,
   validate(orgQuestionImportSchema),
-  staff,
+  examinerStaff,
   imageLimit,
   csvWithImages,
   org.importQuestionsWithImages,
@@ -145,22 +149,22 @@ router.post(
   '/organizations/:organizationId/questions/assets',
   authenticate,
   validate(orgQuestionAssetsSchema),
-  staff,
+  examinerStaff,
   imageLimit,
   singleImage('file'),
   org.uploadQuestionImage,
 );
-router.post('/organizations/:organizationId/questions', authenticate, validate(orgQuestionCreateSchema), staff, org.createQuestion);
-router.patch('/organizations/:organizationId/questions/:questionId', authenticate, validate(orgQuestionUpdateSchema), staff, org.updateQuestion);
-router.delete('/organizations/:organizationId/questions/:questionId', authenticate, validate(orgQuestionParamSchema), staff, org.deleteQuestion);
+router.post('/organizations/:organizationId/questions', authenticate, validate(orgQuestionCreateSchema), examinerStaff, org.createQuestion);
+router.patch('/organizations/:organizationId/questions/:questionId', authenticate, validate(orgQuestionUpdateSchema), examinerStaff, org.updateQuestion);
+router.delete('/organizations/:organizationId/questions/:questionId', authenticate, validate(orgQuestionParamSchema), examinerStaff, org.deleteQuestion);
 
 /* --- question banks --- */
 
-router.get('/organizations/:organizationId/question-banks', authenticate, validate(orgBankListSchema), staff, org.listQuestionBanks);
-router.post('/organizations/:organizationId/question-banks', authenticate, validate(orgBankCreateSchema), staff, org.createQuestionBank);
-router.patch('/organizations/:organizationId/question-banks/:bankId', authenticate, validate(orgBankUpdateSchema), staff, org.updateQuestionBank);
-router.delete('/organizations/:organizationId/question-banks/:bankId', authenticate, validate(orgBankParamSchema), staff, org.deleteQuestionBank);
-router.get('/organizations/:organizationId/question-banks/:bankId/questions', authenticate, validate(orgBankQuestionsSchema), staff, org.listQuestionBankQuestions);
+router.get('/organizations/:organizationId/question-banks', authenticate, validate(orgBankListSchema), examinerStaff, org.listQuestionBanks);
+router.post('/organizations/:organizationId/question-banks', authenticate, validate(orgBankCreateSchema), examinerStaff, org.createQuestionBank);
+router.patch('/organizations/:organizationId/question-banks/:bankId', authenticate, validate(orgBankUpdateSchema), examinerStaff, org.updateQuestionBank);
+router.delete('/organizations/:organizationId/question-banks/:bankId', authenticate, validate(orgBankParamSchema), examinerStaff, org.deleteQuestionBank);
+router.get('/organizations/:organizationId/question-banks/:bankId/questions', authenticate, validate(orgBankQuestionsSchema), examinerStaff, org.listQuestionBankQuestions);
 
 /* --- students --- */
 
@@ -175,8 +179,8 @@ router.get('/organizations/:organizationId/community/posts', authenticate, valid
 router.post('/organizations/:organizationId/community/posts', authenticate, validate(orgPostCreateSchema), staff, org.createPost);
 router.patch('/organizations/:organizationId/community/posts/:postId', authenticate, validate(orgPostUpdateSchema), staff, org.updatePost);
 router.delete('/organizations/:organizationId/community/posts/:postId', authenticate, validate(orgPostParamSchema), staff, org.deletePost);
-router.get('/organizations/:organizationId/question-flags', authenticate, validate(orgFlagListSchema), staff, org.listFlags);
-router.patch('/organizations/:organizationId/question-flags/:flagId', authenticate, validate(orgFlagUpdateSchema), staff, org.updateFlag);
+router.get('/organizations/:organizationId/question-flags', authenticate, validate(orgFlagListSchema), examinerStaff, org.listFlags);
+router.patch('/organizations/:organizationId/question-flags/:flagId', authenticate, validate(orgFlagUpdateSchema), examinerStaff, org.updateFlag);
 
 /* --- library --- */
 
@@ -191,22 +195,22 @@ router.delete('/organizations/:organizationId/library/books/:bookId/file', authe
 
 /* --- money --- */
 
-router.post('/organizations/:organizationId/payout/verify', authenticate, validate(orgPayoutVerifySchema), staff, org.verifyPayout);
-router.put('/organizations/:organizationId/payout', authenticate, validate(orgPayoutSaveSchema), staff, org.savePayout);
-const ownerOnly = requireOrgRole('owner');
+const payoutVerifyLimit = sharedRateLimit({ name: 'org-payout-verify', windowMs: 60_000, max: 10, key: (req) => String(req.user?._id ?? req.ip) });
+router.post('/organizations/:organizationId/payout/verify', authenticate, validate(orgPayoutVerifySchema), ownerOnly, payoutVerifyLimit, org.verifyPayout);
+router.put('/organizations/:organizationId/payout', authenticate, validate(orgPayoutSaveSchema), ownerOnly, org.savePayout);
 const withdrawLimit = sharedRateLimit({ name: 'org-withdrawal', windowMs: 60_000, max: 5, key: (req) => String(req.user?._id ?? req.ip) });
-router.get('/organizations/:organizationId/wallet', authenticate, validate(orgEarningsSchema), staff, org.getWallet);
-router.get('/organizations/:organizationId/withdrawals', authenticate, validate(orgWithdrawalListSchema), staff, org.listWithdrawals);
+router.get('/organizations/:organizationId/wallet', authenticate, validate(orgEarningsSchema), ownerOnly, org.getWallet);
+router.get('/organizations/:organizationId/withdrawals', authenticate, validate(orgWithdrawalListSchema), ownerOnly, org.listWithdrawals);
 router.post('/organizations/:organizationId/withdrawals', authenticate, validate(orgWithdrawalCreateSchema), ownerOnly, withdrawLimit, org.createWithdrawal);
-router.get('/organizations/:organizationId/earnings', authenticate, validate(orgEarningsSchema), staff, org.getEarnings);
-router.get('/organizations/:organizationId/payments', authenticate, validate(orgPaymentsListSchema), staff, org.listPayments);
+router.get('/organizations/:organizationId/earnings', authenticate, validate(orgEarningsSchema), ownerOnly, org.getEarnings);
+router.get('/organizations/:organizationId/payments', authenticate, validate(orgPaymentsListSchema), ownerOnly, org.listPayments);
 
 /* --- domains --- */
 
 router.get('/domains/check-subdomain', authenticate, validate(checkSubdomainSchema), org.checkSubdomain);
 router.get('/organizations/:organizationId/domains', authenticate, validate(orgDomainListSchema), staff, org.listDomains);
-router.post('/organizations/:organizationId/domains', authenticate, validate(orgDomainAddSchema), staff, org.addDomain);
-router.post('/organizations/:organizationId/domains/:domainId/verify', authenticate, validate(orgDomainParamSchema), staff, org.verifyDomain);
-router.delete('/organizations/:organizationId/domains/:domainId', authenticate, validate(orgDomainParamSchema), staff, org.removeDomain);
+router.post('/organizations/:organizationId/domains', authenticate, validate(orgDomainAddSchema), ownerOnly, org.addDomain);
+router.post('/organizations/:organizationId/domains/:domainId/verify', authenticate, validate(orgDomainParamSchema), ownerOnly, org.verifyDomain);
+router.delete('/organizations/:organizationId/domains/:domainId', authenticate, validate(orgDomainParamSchema), ownerOnly, org.removeDomain);
 
 export default router;

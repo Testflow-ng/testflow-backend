@@ -61,7 +61,7 @@ router.patch('/profile', authenticate, validate(updateProfileSchema), auth.updat
 // Per account, so a stolen session can't guess the password forever.
 const deleteLimiter = sharedRateLimit({ name: 'auth-delete', windowMs: WINDOW, max: 5, key: (r) => String(r.user?._id) });
 router.post('/delete-account', authenticate, deleteLimiter, validate(deleteAccountSchema), auth.deleteAccount);
-const avatarUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 1 } });
+const avatarUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 4, fieldSize: 64 * 1024, fieldNameSize: 100, parts: 8 } });
 const singleAvatar = (req, res, next) => {
   avatarUpload.any()(req, res, (err) => {
     if (err) return next(new AppError(422, 'INVALID_UPLOAD', err.message));

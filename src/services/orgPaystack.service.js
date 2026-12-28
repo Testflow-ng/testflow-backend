@@ -79,9 +79,28 @@ export const initiateTransfer = async ({ reference, amountKobo, recipientCode, r
     body: JSON.stringify({ source: 'balance', amount: amountKobo, recipient: recipientCode, reference, reason, currency: 'NGN' }),
   });
   if ((status !== 200 && status !== 201) || !json.status) {
-    throw new AppError(502, 'TRANSFER_FAILED', json?.message || 'The transfer could not be started.');
+    // 4xx is a definitive rejection (no transfer exists). 5xx is ambiguous: the
+    // transfer may have been accepted, so callers must not refund the balance.
+    const error = new AppError(502, status >= 500 ? 'TRANSFER_UNKNOWN' : 'TRANSFER_FAILED',
+      json?.message || 'The transfer could not be started.');
+    error.ambiguous = status >= 500;
+    throw error;
   }
   return { transferCode: json.data?.transfer_code ?? null, status: String(json.data?.status ?? 'pending') };
+};
+
+/** Provider truth for one transfer, by our reference. Used by reconciliation. */
+export const fetchTransferStatus = async (reference) => {
+  if (transferOverride?.fetchTransfer) return transferOverride.fetchTransfer(reference);
+  requireConfigured();
+  const { status, json } = await call(`/transfer/verify/${encodeURIComponent(reference)}`);
+  if (status === 404) return { status: 'not_found', transferCode: null };
+  if (status !== 200 || !json.status) {
+    const error = new AppError(502, 'TRANSFER_VERIFY_FAILED', json?.message || 'Could not verify the transfer.');
+    error.ambiguous = true;
+    throw error;
+  }
+  return { status: String(json.data?.status ?? 'pending'), transferCode: json.data?.transfer_code ?? null };
 };
 
 /** Whether a webhook body really came from Paystack (same HMAC check the payment webhook uses). */

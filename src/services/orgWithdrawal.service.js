@@ -6,7 +6,7 @@ import { Organization } from '../models/Organization.js';
 import { OrgPayment } from '../models/OrgPayment.js';
 import { OrgWithdrawal } from '../models/OrgWithdrawal.js';
 import { User } from '../models/User.js';
-import { createTransferRecipient, initiateTransfer, transfersAvailable, verifyPaystackSignature } from './orgPaystack.service.js';
+import { createTransferRecipient, initiateTransfer, fetchTransferStatus, transfersAvailable, verifyPaystackSignature } from './orgPaystack.service.js';
 import { sendWithdrawalEmail } from './email.service.js';
 import { logger } from '../utils/logger.js';
 
@@ -41,6 +41,7 @@ const view = (w) => ({
   accountName: w.accountName ?? null,
   accountLast4: w.accountNumber ? String(w.accountNumber).slice(-4) : null,
   failureReason: w.status === 'failed' ? (w.failureReason ?? null) : null,
+  needsReconciliation: Boolean(w.needsReconciliation),
   requestedAt: w.createdAt,
   completedAt: w.completedAt ?? null,
 });
@@ -144,27 +145,50 @@ export const requestWithdrawal = async (orgId, userId, { amountKobo }) => {
     await Organization.updateOne({ _id: orgId }, { $set: { withdrawLockUntil: null } });
   }
 
+  let transferStarted = false;
   try {
     let recipientCode = locked.payout.transferRecipientCode;
     if (!recipientCode) {
       ({ recipientCode } = await createTransferRecipient({ name: row.accountName || locked.name, bankCode: row.bankCode, accountNumber: row.accountNumber }));
       await Organization.updateOne({ _id: orgId }, { $set: { 'payout.transferRecipientCode': recipientCode } });
     }
+    transferStarted = true;
     const sent = await initiateTransfer({ reference: row.reference, amountKobo: row.netKobo, recipientCode, reason: `Testflow payout for ${locked.name}` });
     if (sent.status === 'otp') {
+      // A transfer exists provider-side awaiting OTP: never mark failed/refund.
       logger.error?.({ reference: row.reference }, 'Paystack wants an OTP for transfers: turn it off for API transfers');
+      const held = await settleAs(row.reference, ['pending'], {
+        status: 'processing', needsReconciliation: true, transferCode: sent.transferCode ?? null,
+        failureReason: 'Provider requires OTP; awaiting reconciliation.',
+      });
+      if (held) await notify(orgId, 'requested', held);
       throw new AppError(503, 'TRANSFER_UNAVAILABLE', 'Withdrawals are temporarily unavailable. Please contact support.');
     }
     const done = sent.status === 'success';
     const updated = await settleAs(row.reference, ['pending'], {
       status: done ? 'success' : 'processing',
       transferCode: sent.transferCode,
+      needsReconciliation: false,
       ...(done ? { completedAt: new Date() } : {}),
     });
     await notify(orgId, done ? 'success' : 'requested', updated ?? row);
     return view(updated ?? row);
   } catch (error) {
-    const failed = await settleAs(row.reference, ['pending'], { status: 'failed', failureReason: error.message?.slice(0, 200) ?? 'Transfer failed', completedAt: new Date() });
+    if (error?.code === 'TRANSFER_UNAVAILABLE') throw error;
+    // Ambiguous outcome (timeout, network, provider 5xx): the transfer may have
+    // been accepted. Keep the row processing so the balance stays debited and
+    // reconciliation/webhook settles from provider truth. Only a definitive
+    // rejection refunds by marking failed.
+    const definitive = !transferStarted || (error?.code === 'TRANSFER_FAILED' && !error?.ambiguous);
+    if (!definitive) {
+      const held = await settleAs(row.reference, ['pending'], {
+        status: 'processing', needsReconciliation: true,
+        failureReason: `Outcome unknown: ${error.message?.slice(0, 160) ?? 'provider error'}`,
+      });
+      if (held) await notify(orgId, 'requested', held);
+      throw new AppError(503, 'TRANSFER_UNKNOWN', 'We could not confirm the transfer. Your balance is held while we check with the provider; do not retry yet.');
+    }
+    const failed = await settleAs(row.reference, ['pending'], { status: 'failed', needsReconciliation: false, failureReason: error.message?.slice(0, 200) ?? 'Transfer failed', completedAt: new Date() });
     if (failed) await notify(orgId, 'failed', failed);
     throw error;
   }
@@ -178,15 +202,67 @@ export const handleTransferWebhook = async (rawBody, signature, body) => {
   if (!reference || !String(type).startsWith('transfer.')) return { ignored: true };
 
   if (type === 'transfer.success') {
-    const w = await settleAs(reference, IN_FLIGHT, { status: 'success', completedAt: new Date(), failureReason: null });
-    if (w) await notify(w.organization, 'success', w);
+    // Provider truth beats local state: even a locally-failed row settles to
+    // success, closing the double-pay window instead of ignoring the webhook.
+    const w = await settleAs(reference, [...IN_FLIGHT, 'failed'], {
+      status: 'success', completedAt: new Date(), failureReason: null, needsReconciliation: false,
+      ...(body.data.transfer_code ? { transferCode: body.data.transfer_code } : {}),
+    });
+    if (w) {
+      if (w.needsReconciliation) logger.error?.({ reference }, 'withdrawal settled by webhook after unknown outcome');
+      await notify(w.organization, 'success', w);
+    }
     return { handled: true, status: w ? 'success' : 'unchanged' };
   }
   if (type === 'transfer.failed' || type === 'transfer.reversed') {
     const reason = String(body.data.reason ?? body.data.gateway_response ?? 'The bank did not accept the transfer.').slice(0, 200);
-    const w = await settleAs(reference, [...IN_FLIGHT, 'success'], { status: 'failed', failureReason: reason, completedAt: new Date() });
+    const w = await settleAs(reference, [...IN_FLIGHT, 'success'], { status: 'failed', failureReason: reason, completedAt: new Date(), needsReconciliation: false });
     if (w) await notify(w.organization, 'failed', w);
     return { handled: true, status: w ? 'failed' : 'unchanged' };
   }
   return { ignored: true };
+};
+
+/**
+ * Reconciliation sweep for unknown-outcome withdrawals: re-query the provider
+ * by reference and settle from its answer. Safe to run repeatedly; rows the
+ * provider has never heard of (not_found, older than the grace window) are
+ * marked failed so the balance is released. Wallet mode stays off until this
+ * has run clean in test mode.
+ */
+export const reconcileWithdrawals = async ({ limit = 50, graceMs = 30 * 60_000 } = {}) => {
+  const rows = await OrgWithdrawal.find({
+    $or: [
+      { status: 'processing', needsReconciliation: true },
+      { status: 'pending', createdAt: { $lt: new Date(Date.now() - graceMs) } },
+    ],
+  }).sort({ createdAt: 1 }).limit(limit);
+  const summary = { checked: 0, success: 0, failed: 0, stillProcessing: 0 };
+  for (const row of rows) {
+    summary.checked += 1;
+    let provider;
+    try {
+      provider = await fetchTransferStatus(row.reference);
+    } catch {
+      summary.stillProcessing += 1;
+      continue;
+    }
+    if (provider.status === 'success') {
+      const w = await settleAs(row.reference, [...IN_FLIGHT, 'failed'], {
+        status: 'success', completedAt: new Date(), failureReason: null,
+        needsReconciliation: false, transferCode: provider.transferCode ?? row.transferCode,
+      });
+      if (w) { summary.success += 1; await notify(w.organization, 'success', w); }
+    } else if (['failed', 'reversed', 'abandoned'].includes(provider.status)
+      || (provider.status === 'not_found' && Date.now() - new Date(row.createdAt).getTime() > graceMs)) {
+      const w = await settleAs(row.reference, IN_FLIGHT, {
+        status: 'failed', completedAt: new Date(), needsReconciliation: false,
+        failureReason: provider.status === 'not_found' ? 'Provider has no transfer for this reference.' : 'The bank did not accept the transfer.',
+      });
+      if (w) { summary.failed += 1; await notify(w.organization, 'failed', w); }
+    } else {
+      summary.stillProcessing += 1;
+    }
+  }
+  return summary;
 };

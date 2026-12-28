@@ -9,7 +9,7 @@ import { AppError } from '../utils/AppError.js';
  * what the console advertises, and the size error is translated so the client sees the same code
  * the validator would have produced.
  */
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 2 * 1024 * 1024, files: 1, fields: 6 } });
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 2 * 1024 * 1024, files: 1, fields: 6, fieldSize: 64 * 1024, fieldNameSize: 100 } });
 
 export const singleImage = (field = 'file') => (req, res, next) =>
   upload.single(field)(req, res, (err) => {
@@ -21,7 +21,7 @@ export const singleImage = (field = 'file') => (req, res, next) =>
   });
 
 /** One CSV or ZIP import, held in memory and never written to disk. */
-const importUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 4 } });
+const importUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 4, fieldSize: 64 * 1024, fieldNameSize: 100 } });
 
 export const singleImport = (field = 'file') => (req, res, next) =>
   importUpload.single(field)(req, res, (err) => {
@@ -39,7 +39,7 @@ export const singleImport = (field = 'file') => (req, res, next) =>
 export const MAX_IMPORT_IMAGES = 60;
 const sheetWithImages = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 1024 * 1024, files: MAX_IMPORT_IMAGES + 1, fields: 4 },
+  limits: { fileSize: 1024 * 1024, files: MAX_IMPORT_IMAGES + 1, fields: 4, fieldSize: 64 * 1024, fieldNameSize: 100 },
 });
 
 export const csvWithImages = (req, res, next) =>
@@ -58,7 +58,7 @@ export const csvWithImages = (req, res, next) =>
 /** Note images: up to 10 per note, 2 MB each, all in memory (re-encoded to WebP in the service). */
 const noteImagesUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 2 * 1024 * 1024, files: 10, fields: 4 },
+  limits: { fileSize: 2 * 1024 * 1024, files: 10, fields: 4, fieldSize: 64 * 1024, fieldNameSize: 100 },
 });
 
 export const noteImages = (field = 'images') => (req, res, next) =>
@@ -81,7 +81,7 @@ export const noteImages = (field = 'images') => (req, res, next) =>
 export const MAX_BOOK_BYTES = 50 * 1024 * 1024;
 const bookUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: MAX_BOOK_BYTES, files: 1, fields: 4 },
+  limits: { fileSize: MAX_BOOK_BYTES, files: 1, fields: 4, fieldSize: 64 * 1024, fieldNameSize: 100 },
 });
 
 export const singleBookFile = (field = 'file') => (req, res, next) =>

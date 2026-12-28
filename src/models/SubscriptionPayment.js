@@ -39,7 +39,10 @@ const subscriptionPaymentSchema = new mongoose.Schema(
     idempotencyKey: { type: String },
     paidAt: { type: Date },
     verifiedAt: { type: Date },
-    processedEventIds: [{ type: String }], // dedupe webhook event ids
+    processedEventIds: [{ type: String }], // dedupe webhook event ids (type:id)
+    // Paid-but-not-activated guard, same lease pattern as StudentPurchase.
+    activatedAt: { type: Date, default: null },
+    activationClaimedAt: { type: Date, default: null },
   },
   { timestamps: true },
 );

@@ -25,6 +25,10 @@ const orgWithdrawalSchema = new mongoose.Schema(
     accountName: { type: String, trim: true },
     transferCode: { type: String, trim: true, default: null },
     failureReason: { type: String, trim: true, default: null },
+    // True when the provider outcome is unknown (timeout/OTP/5xx after the transfer
+    // may have been accepted). The row stays `processing` (balance still debited)
+    // until reconciliation or a transfer webhook settles it from provider truth.
+    needsReconciliation: { type: Boolean, default: false },
     completedAt: { type: Date, default: null },
   },
   { timestamps: true },

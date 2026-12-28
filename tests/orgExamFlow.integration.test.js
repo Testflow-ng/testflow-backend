@@ -358,7 +358,7 @@ describe('Everybody step 2 — exams, results and the tenant sitting flow (integ
     assert.equal(delDraft.json.deleted, true);
   });
 
-  it('a question a sat paper relied on is soft-deleted, and the bank delete reports both counts', async () => {
+  it('a question a sat paper relied on cannot be deleted, and bank delete retains it', async () => {
     const { c } = await registerLogin();
     const org = await mkOrg(c);
     await setPlan(org.id, 'pro');
@@ -379,13 +379,12 @@ describe('Everybody step 2 — exams, results and the tenant sitting flow (integ
     await t.call('POST', `/api/v1/public/attempts/${start.json.attempt.id}/submit`, { body: {} });
 
     const delQ = await c.call('DELETE', `/api/v1/everybody/organizations/${org.id}/questions/${lockedQ.id}`);
-    assert.equal(delQ.status, 200);
-    assert.equal(delQ.json.softDeleted, true);
-    assert.equal(delQ.json.deleted, false);
+    assert.equal(delQ.status, 409);
+    assert.equal(delQ.json.error.code, 'EXAM_LOCKED');
 
     const delBank = await c.call('DELETE', `/api/v1/everybody/organizations/${org.id}/question-banks/${bankId}`);
     assert.equal(delBank.status, 200);
-    assert.equal(delBank.json.softDeleted, 1);
+    assert.equal(delBank.json.retained, 1);
     assert.equal(delBank.json.deleted, 1);
   });
 

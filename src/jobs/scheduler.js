@@ -5,6 +5,7 @@ import { runRetention } from './retention.job.js';
 import { runSubscriptionReminderJob } from './subscriptionReminder.job.js';
 import { runDataRetentionJob } from './dataRetention.job.js';
 import { runSubscriptionLifecycleJob } from './subscriptionLifecycle.job.js';
+import { runWithdrawalReconcileJob } from './withdrawalReconcile.job.js';
 
 const timers = [];
 
@@ -35,6 +36,9 @@ export const startSubscriptionScheduler = () => {
   // a lease lock; first pass shortly after boot catches anything missed while down.
   timers.push(setInterval(safe(runSubscriptionLifecycleJob, 'subscription-lifecycle'), 60 * 60 * 1000));
   timers.push(setTimeout(safe(runSubscriptionLifecycleJob, 'subscription-lifecycle'), 20_000));
+  // Withdrawal reconciliation (unknown provider outcomes) every 15 minutes.
+  timers.push(setInterval(safe(runWithdrawalReconcileJob, 'withdrawal-reconcile'), 15 * 60 * 1000));
+  timers.push(setTimeout(safe(runWithdrawalReconcileJob, 'withdrawal-reconcile'), 25_000));
   timers.forEach((t) => t.unref());
   logger.info('Subscription scheduler started (reminders + lifecycle: 1h)');
 };

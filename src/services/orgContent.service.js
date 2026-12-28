@@ -17,6 +17,7 @@ import { canUseLiveCbtPerk } from './orgPerks.service.js';
 import { pushToOrgStudents } from './orgNotify.service.js';
 import { storeOrgBookFile } from './orgMedia.service.js';
 import { assertStudentCap } from './orgJoin.service.js';
+import { hashAccessCode, examHasAccessCode, normalizeAccessCode } from '../utils/accessCode.js';
 
 /**
  * The organisation console's content: exams, the question bank, the books on its shelf, and the
@@ -88,24 +89,56 @@ const assertPublishLimit = async (orgId, entitlements, exam) => {
   if (count >= entitlements.maxExams) throw planError('exam_limit');
 };
 
-const LOCKED_EXAM_FIELDS = Object.freeze(['questionIds', 'durationMinutes', 'negativeMarking']);
+const LOCKED_EXAM_FIELDS = Object.freeze([
+  'questionIds', 'durationMinutes', 'negativeMarking', 'marksPerQuestion',
+  'attemptsAllowed', 'shuffleQuestions', 'shuffleOptions', 'priceMinor',
+  'paymentPolicy', 'access', 'accessCodeHash', 'allowedEmails',
+  'showCorrections', 'mode', 'startsAt', 'currency',
+  // integrity is deliberately not locked: enabling strict mode mid-sitting
+  // escalates resumed papers (loosening never applies to a live snapshot).
+]);
 const RESULT_STATUSES = Object.freeze(['submitted', 'timed_out']);
 
 const hasAttempts = async (orgId, examId) =>
   Boolean(await OrgAttempt.exists({ organization: orgId, exam: examId }));
 
+const sameValue = (a, b) => {
+  const norm = (v) => {
+    if (v instanceof Date) return v.getTime();
+    if (Array.isArray(v)) return v.map((x) => String(x)).sort().join(',');
+    if (v && typeof v === 'object') return JSON.stringify(v, Object.keys(v).sort());
+    return v ?? null;
+  };
+  return norm(a) === norm(b);
+};
+
 /**
- * A published exam that has been sat may not have its paper, length or marking changed. Scores
- * already recorded were computed against those values, so changing them now would silently move
- * the goalposts. Title, instructions, access and corrections settings stay editable.
+ * A published exam that has been sat may not have its paper, length, marking, price or
+ * entry terms changed: two students in one cohort must sit the same exam on the same
+ * terms. Only an actual change is refused, so a console resending the whole form with
+ * unchanged values still saves title/instructions. Duplicate the exam to change terms.
  */
 const assertExamUnlocked = async (orgId, exam, patch = {}) => {
   if (exam.status !== 'published') return;
-  const touchesLocked = LOCKED_EXAM_FIELDS.some((key) => patch[key] !== undefined);
+  const touchesLocked = LOCKED_EXAM_FIELDS.some(
+    (key) => patch[key] !== undefined && !sameValue(patch[key], exam[key]),
+  );
   if (!touchesLocked) return;
   if (await hasAttempts(orgId, exam._id)) {
-    throw new AppError(409, 'EXAM_LOCKED', 'This exam has already been sat. Its questions, duration and negative marking are locked.');
+    throw new AppError(409, 'EXAM_LOCKED', 'This exam has already been sat. Its questions, marking, price and entry terms are locked. Duplicate it to change them.');
   }
+};
+
+/** Every question id must resolve to a live question this organisation owns; duplicates collapse. */
+const validateQuestionIds = async (orgId, questionIds) => {
+  const ids = [...new Set((questionIds ?? []).map(String))];
+  if (ids.length) {
+    const owned = await OrgQuestion.countDocuments({ _id: { $in: ids }, organization: orgId, softDeleted: { $ne: true } });
+    if (owned !== ids.length) {
+      throw new AppError(422, 'VALIDATION_ERROR', 'One of those questions does not exist in this organisation.');
+    }
+  }
+  return ids;
 };
 
 /* ------------------------------------------------------------------ exams */
@@ -126,7 +159,9 @@ export const toExamView = (exam) => ({
   questionCount: (exam.questionIds ?? []).length,
   questionIds: (exam.questionIds ?? []).map(String),
   access: exam.access ?? 'link',
-  accessCode: exam.accessCode ?? '',
+  // The code itself is never returned (stored hashed); the console shows "code set".
+  accessCode: '',
+  hasAccessCode: examHasAccessCode(exam),
   allowedEmails: exam.allowedEmails ?? [],
   allowedCount: (exam.allowedEmails ?? []).length,
   showCorrections: exam.showCorrections ?? 'now',
@@ -155,7 +190,10 @@ const examPatchFrom = (body, existingIntegrity) => {
   if (body.durationMinutes !== undefined) patch.durationMinutes = body.durationMinutes;
   if (body.questionIds !== undefined) patch.questionIds = body.questionIds;
   if (body.access !== undefined) patch.access = body.access;
-  if (body.accessCode !== undefined) patch.accessCode = body.accessCode;
+  if (body.accessCode !== undefined && normalizeAccessCode(body.accessCode)) {
+    patch.accessCodeHash = hashAccessCode(body.accessCode);
+    patch.accessCode = '';
+  }
   if (body.allowedEmails !== undefined) patch.allowedEmails = [...new Set(body.allowedEmails)];
   if (body.showCorrections !== undefined) patch.showCorrections = body.showCorrections;
   if (body.attemptsAllowed !== undefined) patch.attemptsAllowed = body.attemptsAllowed;
@@ -188,6 +226,7 @@ export const listExams = async (orgId, { page = 1, limit = 20, status, q, withEm
 export const createExam = async (org, body, actorId) => {
   await requireWritableSubscription(org._id);
   const patch = examPatchFrom(body);
+  if (patch.questionIds !== undefined) patch.questionIds = await validateQuestionIds(org._id, patch.questionIds);
   const entitlements = await entitlementsFor(org._id);
   if (patch.mode === 'live') await assertLiveCbt(org, entitlements);
   if ((patch.priceMinor ?? 0) > 0) assertFeature(entitlements, 'paid_exams');
@@ -202,7 +241,8 @@ export const createExam = async (org, body, actorId) => {
     questionIds: patch.questionIds ?? [],
     durationMinutes: patch.durationMinutes,
     access: patch.access ?? 'link',
-    accessCode: patch.accessCode ?? '',
+    accessCode: '',
+    accessCodeHash: patch.accessCodeHash ?? null,
     allowedEmails: patch.allowedEmails ?? [],
     showCorrections: patch.showCorrections ?? 'now',
     attemptsAllowed: patch.attemptsAllowed ?? 1,
@@ -220,7 +260,7 @@ export const createExam = async (org, body, actorId) => {
 };
 
 export const getExam = async (orgId, examId) => {
-  const exam = await OrgExam.findOne({ _id: examId, organization: orgId }).lean();
+  const exam = await OrgExam.findOne({ _id: examId, organization: orgId }).select('+accessCodeHash').lean();
   if (!exam) throw new AppError(404, 'EXAM_NOT_FOUND', 'That exam does not exist.');
   return toExamView(exam);
 };
@@ -241,19 +281,13 @@ export const setExamQuestions = async (orgId, examId, questionIds) => {
   await requireWritableSubscription(orgId);
   const exam = await OrgExam.findOne({ _id: examId, organization: orgId }).lean();
   if (!exam) throw new AppError(404, 'EXAM_NOT_FOUND', 'That exam does not exist.');
-  await assertExamUnlocked(orgId, exam, { questionIds: questionIds ?? [] });
-  const ids = [...new Set((questionIds ?? []).map(String))];
-  if (ids.length) {
-    const owned = await OrgQuestion.countDocuments({ _id: { $in: ids }, organization: orgId, softDeleted: { $ne: true } });
-    if (owned !== ids.length) {
-      throw new AppError(422, 'VALIDATION_ERROR', 'One of those questions does not exist.');
-    }
-  }
+  const ids = await validateQuestionIds(orgId, questionIds ?? []);
+  await assertExamUnlocked(orgId, exam, { questionIds: ids });
   const updated = await OrgExam.findOneAndUpdate(
     { _id: examId, organization: orgId },
     { $set: { questionIds: ids } },
     { new: true },
-  ).lean();
+  ).select('+accessCodeHash').lean();
   return toExamView(updated);
 };
 
@@ -427,9 +461,18 @@ export const grantRetake = async (orgId, examId, { studentId, reason } = {}, act
 
 export const updateExam = async (org, examId, body) => {
   await requireWritableSubscription(org._id);
-  const existing = await OrgExam.findOne({ _id: examId, organization: org._id }).lean();
+  const existing = await OrgExam.findOne({ _id: examId, organization: org._id })
+    .select('+accessCode +accessCodeHash').lean();
   if (!existing) throw new AppError(404, 'EXAM_NOT_FOUND', 'That exam does not exist.');
   const patch = examPatchFrom(body, existing.integrity);
+  if (patch.questionIds !== undefined) patch.questionIds = await validateQuestionIds(org._id, patch.questionIds);
+  // Switching away from code access clears the stored code; staying on code with an
+  // empty field keeps it (the console never receives the code to send back).
+  const nextAccess = patch.access ?? existing.access;
+  if (nextAccess !== 'code' && examHasAccessCode(existing)) {
+    patch.accessCodeHash = null;
+    patch.accessCode = '';
+  }
   await assertExamUnlocked(org._id, existing, patch);
 
   // Only *switching to* a paid feature is blocked. A downgraded organisation can still edit the
@@ -446,22 +489,36 @@ export const updateExam = async (org, examId, body) => {
     { _id: examId, organization: org._id },
     { $set: patch },
     { new: true, runValidators: true },
-  ).lean();
+  ).select('+accessCodeHash').lean();
   return toExamView(updated);
 };
 
 export const setExamPublished = async (org, examId, publish) => {
   await requireWritableSubscription(org._id);
-  const exam = await OrgExam.findOne({ _id: examId, organization: org._id }).lean();
+  const exam = await OrgExam.findOne({ _id: examId, organization: org._id })
+    .select('+accessCode +accessCodeHash').lean();
   if (!exam) throw new AppError(404, 'EXAM_NOT_FOUND', 'That exam does not exist.');
   if (publish) {
+    const uniqueIds = [...new Set((exam.questionIds ?? []).map(String))];
     const questionCount = await OrgQuestion.countDocuments({
-      _id: { $in: exam.questionIds ?? [] },
+      _id: { $in: uniqueIds },
       organization: org._id,
       softDeleted: { $ne: true },
     });
     if (!questionCount) {
       throw new AppError(422, 'NO_QUESTIONS', 'Add at least one question before publishing.');
+    }
+    if (questionCount !== uniqueIds.length) {
+      throw new AppError(422, 'QUESTIONS_MISSING', 'Some questions on this exam no longer exist. Remove them before publishing.');
+    }
+    if (exam.access === 'code' && !examHasAccessCode(exam)) {
+      throw new AppError(422, 'ACCESS_CODE_REQUIRED', 'Set an access code before publishing a code exam.');
+    }
+    if (exam.access === 'invited' && !(exam.allowedEmails ?? []).length) {
+      throw new AppError(422, 'INVITEES_REQUIRED', 'Add at least one invited email before publishing.');
+    }
+    if (!(exam.marksPerQuestion > 0)) {
+      throw new AppError(422, 'VALIDATION_ERROR', 'Marks per question must be more than zero.');
     }
     if (exam.mode === 'live') {
       if (!exam.startsAt || new Date(exam.startsAt).getTime() <= Date.now()) {
@@ -478,7 +535,7 @@ export const setExamPublished = async (org, examId, publish) => {
     { _id: examId, organization: org._id },
     { $set: { status: publish ? 'published' : 'draft' } },
     { new: true },
-  ).lean();
+  ).select('+accessCodeHash').lean();
   // Only a first publish tells students; republishing after an edit stays quiet.
   if (publish && exam.status !== 'published') {
     pushToOrgStudents(org, { title: 'New exam', body: updated.title });
@@ -584,6 +641,14 @@ export const listQuestions = async (orgId, { page = 1, limit = 20, search, topic
   return { items: rows.map(toQuestionView), page, limit, pages: Math.max(1, Math.ceil(total / limit)), total };
 };
 
+/** Adding a question to an exam is a paper change: the sat-exam lock applies here too. */
+const assertExamAcceptsQuestions = async (orgId, examId) => {
+  const exam = await OrgExam.findOne({ _id: examId, organization: orgId }).lean();
+  if (!exam) throw new AppError(404, 'EXAM_NOT_FOUND', 'That exam does not exist.');
+  await assertExamUnlocked(orgId, exam, { questionIds: [...(exam.questionIds ?? []), 'new-question'] });
+  return exam;
+};
+
 export const createQuestion = async (orgId, body, actorId) => {
   await requireWritableSubscription(orgId);
   assertQuestion(body);
@@ -593,10 +658,7 @@ export const createQuestion = async (orgId, body, actorId) => {
     const bank = await OrgQuestionBank.findOne({ _id: bankId, organization: orgId }).lean();
     if (!bank) throw new AppError(404, 'BANK_NOT_FOUND', 'That question bank does not exist.');
   }
-  if (examId) {
-    const exam = await OrgExam.findOne({ _id: examId, organization: orgId }).lean();
-    if (!exam) throw new AppError(404, 'EXAM_NOT_FOUND', 'That exam does not exist.');
-  }
+  if (examId) await assertExamAcceptsQuestions(orgId, examId);
   const question = await OrgQuestion.create({
     organization: orgId,
     ...questionDoc(body),
@@ -611,7 +673,24 @@ export const createQuestion = async (orgId, body, actorId) => {
 
 export const updateQuestion = async (orgId, questionId, body) => {
   await requireWritableSubscription(orgId);
-  assertQuestion(body, { partial: true });
+  const existing = await OrgQuestion.findOne({ _id: questionId, organization: orgId, softDeleted: { $ne: true } }).lean();
+  if (!existing) throw new AppError(404, 'QUESTION_NOT_FOUND', 'That question does not exist.');
+  // Validate the merged question, so a lone correctIndex (or a shrunk options list)
+  // can never strand the correct answer outside the options.
+  assertQuestion({
+    stem: body.stem ?? existing.stem,
+    options: body.options ?? (existing.options ?? []).map((o) => ({ text: o.text ?? '', imageUrl: o.imageUrl ?? null })),
+    optionImages: body.optionImages,
+    correctIndex: body.correctIndex ?? existing.correctIndex,
+  });
+  // Content edits are a paper change for any published, already-sat exam using it.
+  const CONTENT_FIELDS = ['stem', 'options', 'optionImages', 'correctIndex', 'stemImageUrl', 'explanation', 'explanationImageUrl'];
+  if (CONTENT_FIELDS.some((key) => body[key] !== undefined)) {
+    const locked = await lockedQuestionIds(orgId, [questionId]);
+    if (locked.has(String(questionId))) {
+      throw new AppError(409, 'EXAM_LOCKED', 'This question is on an exam that has already been sat, so its content is locked. Duplicate the exam to change it.');
+    }
+  }
   const updated = await OrgQuestion.findOneAndUpdate(
     { _id: questionId, organization: orgId, softDeleted: { $ne: true } },
     { $set: questionDoc(body) },
@@ -654,9 +733,8 @@ export const deleteQuestion = async (orgId, questionId) => {
 
   const locked = await lockedQuestionIds(orgId, [questionId]);
   if (locked.has(String(questionId))) {
-    // The paper is kept for past attempts; it simply disappears from the bank and new sittings.
-    await OrgQuestion.updateOne({ _id: questionId, organization: orgId }, { $set: { softDeleted: true } });
-    return { id: String(questionId), deleted: false, softDeleted: true };
+    // Soft-deleting would silently shorten the paper for the next student in the cohort.
+    throw new AppError(409, 'EXAM_LOCKED', 'This question is on an exam that has already been sat, so it cannot be deleted. Duplicate the exam to change the paper.');
   }
 
   await OrgQuestion.deleteOne({ _id: questionId, organization: orgId });
@@ -679,10 +757,7 @@ export const bulkQuestions = async (orgId, rows, actorId, { examId, bankId } = {
     const bank = await OrgQuestionBank.findOne({ _id: bankId, organization: orgId }).lean();
     if (!bank) throw new AppError(404, 'BANK_NOT_FOUND', 'That question bank does not exist.');
   }
-  if (examId) {
-    const exam = await OrgExam.findOne({ _id: examId, organization: orgId }).lean();
-    if (!exam) throw new AppError(404, 'EXAM_NOT_FOUND', 'That exam does not exist.');
-  }
+  if (examId) await assertExamAcceptsQuestions(orgId, examId);
 
   const failed = [];
   const docs = [];
@@ -724,10 +799,7 @@ export const importQuestionRows = async (orgId, entries, actorId, { examId, bank
     const bank = await OrgQuestionBank.findOne({ _id: bankId, organization: orgId }).lean();
     if (!bank) throw new AppError(404, 'BANK_NOT_FOUND', 'That question bank does not exist.');
   }
-  if (examId) {
-    const exam = await OrgExam.findOne({ _id: examId, organization: orgId }).lean();
-    if (!exam) throw new AppError(404, 'EXAM_NOT_FOUND', 'That exam does not exist.');
-  }
+  if (examId) await assertExamAcceptsQuestions(orgId, examId);
 
   const failed = [];
   const docs = [];
@@ -810,33 +882,19 @@ export const deleteBank = async (orgId, bankId) => {
   if (!removed) throw new AppError(404, 'BANK_NOT_FOUND', 'That question bank does not exist.');
   const questions = await OrgQuestion.find({ organization: orgId, bank: bankId }).select('_id').lean();
   const ids = questions.map((q) => q._id);
-  if (!ids.length) return { id: String(bankId), deleted: 0, softDeleted: 0 };
+  if (!ids.length) return { id: String(bankId), deleted: 0, softDeleted: 0, retained: 0 };
 
   const locked = await lockedQuestionIds(orgId, ids);
-  const softIds = ids.filter((id) => locked.has(String(id)));
+  const retainedIds = ids.filter((id) => locked.has(String(id)));
   const hardIds = ids.filter((id) => !locked.has(String(id)));
 
-  if (softIds.length) {
+  if (retainedIds.length) {
+    // A question on a published, already-sat paper is retained (detached from the
+    // bank) so the paper never silently shortens for the next student.
     await OrgQuestion.updateMany(
-      { organization: orgId, _id: { $in: softIds } },
-      { $set: { softDeleted: true } },
+      { organization: orgId, _id: { $in: retainedIds } },
+      { $set: { bank: null } },
     );
-    // Remove the paper from exams that have not been sat; a sat published exam keeps its history.
-    const satExams = await OrgExam.find({ organization: orgId, status: 'published', questionIds: { $in: softIds } })
-      .select('_id')
-      .lean();
-    const attempts = await OrgAttempt.distinct('exam', {
-      organization: orgId,
-      exam: { $in: satExams.map((exam) => exam._id) },
-    });
-    const keep = new Set(attempts.map(String));
-    const removable = satExams.filter((exam) => !keep.has(String(exam._id))).map((exam) => exam._id);
-    if (removable.length) {
-      await OrgExam.updateMany(
-        { _id: { $in: removable }, organization: orgId },
-        { $pull: { questionIds: { $in: softIds } } },
-      );
-    }
   }
 
   if (hardIds.length) {
@@ -850,7 +908,7 @@ export const deleteBank = async (orgId, bankId) => {
     ]);
   }
 
-  return { id: String(bankId), deleted: hardIds.length, softDeleted: softIds.length };
+  return { id: String(bankId), deleted: hardIds.length, softDeleted: 0, retained: retainedIds.length };
 };
 
 export const listBankQuestions = async (orgId, bankId, query = {}) => {

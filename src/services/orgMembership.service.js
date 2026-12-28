@@ -1,7 +1,7 @@
 import { OrgMembership } from '../models/OrgMembership.js';
 
-/** Roles that may open the organisation console and manage exams. */
-export const ORG_STAFF_ROLES = ['owner', 'admin'];
+/** Roles that may open the organisation console. Examiners manage exams/questions/results only. */
+export const ORG_STAFF_ROLES = ['owner', 'admin', 'examiner'];
 
 /**
  * `Organization.ownerUser` is the source of truth for ownership. Older or

@@ -45,7 +45,9 @@ const schema = z.object({
   // Extra browser origins allowed to call the API (comma-separated), e.g. https://ads.testflow.com.ng
   ALLOWED_ORIGINS: z.string().optional(),
   // CSRF double-submit token: off | log (warn only) | enforce. Origin checking is always on.
-  CSRF_TOKEN_MODE: z.enum(['off', 'log', 'enforce']).default('log'),
+  // Production enforces by default (the web clients already echo the token cookie);
+  // set CSRF_TOKEN_MODE=log explicitly only as a temporary rollback.
+  CSRF_TOKEN_MODE: z.enum(['off', 'log', 'enforce']).default(isProduction ? 'enforce' : 'log'),
   // Other-domain clients for the code+PKCE exchange: JSON [{"id":"x","redirectUris":["https://..."]}]
   AUTH_CLIENTS: z.string().optional(),
   // --- Ads Manager (testflow.com.ng/ads) ---

@@ -52,14 +52,21 @@ export const clearAuthCookies = (res) => {
 };
 
 /**
- * Session for an organisation's site. Tokens are marked `org` and carry no token version, so a Testflow
- * sign-out (which bumps the version) does not end them. Suspension still bites: every request re-checks
- * the person's membership.
+ * Session for an organisation's site. Tokens are bound to one organisation (`oid`) and carry
+ * the user's `orgTokenVersion` (`otv`): a main-site sign-out does not end them, but a password
+ * change/reset or suspension bumps `otv` and revokes every org session at once. The version is
+ * re-read from the database here so a caller holding a stale user object cannot mint a token
+ * with the wrong version. Legacy tokens without `oid`/`otv` are rejected by the middleware,
+ * so existing org sessions sign in once more after deploy.
  */
-export const setOrgCookies = (res, user) => {
+export const setOrgCookies = async (res, user, orgId) => {
+  const { User } = await import('../models/User.js');
+  const fresh = await User.findById(user._id).select('+orgTokenVersion').lean();
+  const otv = fresh?.orgTokenVersion ?? user.orgTokenVersion ?? 0;
   const sub = String(user._id);
-  const access = jwt.sign({ sub, role: 'student', org: true, ap: 'student' }, config.JWT_ACCESS_SECRET, { expiresIn: config.JWT_ACCESS_EXPIRES_IN });
-  const refresh = jwt.sign({ sub, org: true }, config.JWT_REFRESH_SECRET, { expiresIn: config.JWT_REFRESH_EXPIRES_IN });
+  const oid = orgId ? String(orgId) : undefined;
+  const access = jwt.sign({ sub, role: 'student', org: true, ap: 'student', oid, otv }, config.JWT_ACCESS_SECRET, { expiresIn: config.JWT_ACCESS_EXPIRES_IN });
+  const refresh = jwt.sign({ sub, org: true, oid, otv }, config.JWT_REFRESH_SECRET, { expiresIn: config.JWT_REFRESH_EXPIRES_IN });
   res.cookie(ORG_ACCESS_COOKIE, access, accessCookieOptions());
   res.cookie(ORG_REFRESH_COOKIE, refresh, { ...refreshCookieOptions(), path: ORG_REFRESH_PATH });
   res.cookie(ORG_CSRF_COOKIE, newCsrfToken(), csrfCookieOptions());
