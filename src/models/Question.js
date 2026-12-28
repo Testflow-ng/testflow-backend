@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { questionMediaFields } from '../utils/questionGroups.js';
 
 const questionSchema = new mongoose.Schema(
   {
@@ -24,6 +25,10 @@ const questionSchema = new mongoose.Schema(
     },
     correctIndex: { type: Number, required: true, min: 0 },
     explanation: { type: String, trim: true, maxlength: 2000 },
+    // Images/passage/group: option images are a parallel array aligned with
+    // `options` (null = no image), so option text stays plain strings.
+    optionImageUrls: { type: [String], default: [] },
+    ...questionMediaFields(),
     topicId: { type: String, trim: true, maxlength: 20 },
     topic: { type: String, trim: true, maxlength: 160 },
     subtopic: { type: String, trim: true, maxlength: 160 },
@@ -50,6 +55,13 @@ const questionSchema = new mongoose.Schema(
 questionSchema.pre('validate', function validateCorrectIndex(next) {
   if (Array.isArray(this.options) && this.correctIndex >= this.options.length) {
     this.invalidate('correctIndex', 'correctIndex must reference a valid option.');
+  }
+  if (
+    Array.isArray(this.optionImageUrls) &&
+    this.optionImageUrls.length > 0 &&
+    this.optionImageUrls.length !== (this.options?.length ?? 0)
+  ) {
+    this.invalidate('optionImageUrls', 'optionImageUrls must align with options (one entry per option, null for none).');
   }
   next();
 });

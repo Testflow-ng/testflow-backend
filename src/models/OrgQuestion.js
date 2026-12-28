@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { questionMediaFields } from '../utils/questionGroups.js';
 
 export const ORG_QUESTION_DIFFICULTIES = Object.freeze(['easy', 'medium', 'hard']);
 
@@ -24,7 +25,6 @@ const orgQuestionSchema = new mongoose.Schema(
     // the owner files it.
     bank: { type: mongoose.Schema.Types.ObjectId, ref: 'OrgQuestionBank', default: null, index: true },
     stem: { type: String, required: true, trim: true },
-    stemImageUrl: { type: String, trim: true, default: null },
     options: {
       type: [optionSchema],
       default: [],
@@ -34,7 +34,8 @@ const orgQuestionSchema = new mongoose.Schema(
     topic: { type: String, trim: true, default: '' },
     difficulty: { type: String, enum: ORG_QUESTION_DIFFICULTIES, default: 'medium' },
     explanation: { type: String, trim: true, default: '' },
-    explanationImageUrl: { type: String, trim: true, default: null },
+    // stem/explanation/passage images + passage group (see questionGroups).
+    ...questionMediaFields(),
     // A question used by a published exam that has already been sat is never hard-deleted: the
     // attempts keep their snapshot, and this flag hides it from the bank and from new sittings.
     softDeleted: { type: Boolean, default: false, index: true },

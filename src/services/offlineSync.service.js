@@ -6,6 +6,7 @@ import { Subject } from '../models/Subject.js';
 import { User } from '../models/User.js';
 import { AppError } from '../utils/AppError.js';
 import { publishedQuestionFilter } from '../utils/publishedQuestion.js';
+import { mediaSnapshot, mediaView } from '../utils/questionGroups.js';
 
 /**
  * The three endpoints behind the phone's offline-first store:
@@ -59,7 +60,7 @@ export const questionBank = async (studentId, subjectId, { meta = false } = {}) 
   if (meta) return { bank: stamp };
 
   const questions = await Question.find({ subject: subject._id, ...publishedQuestionFilter })
-    .select('stem options correctIndex explanation topicId topic')
+    .select('stem options correctIndex explanation topicId topic stemImageUrl optionImageUrls explanationImageUrl passageText passageImageUrl groupId groupOrder')
     .sort({ _id: 1 })
     .lean();
   return {
@@ -73,6 +74,7 @@ export const questionBank = async (studentId, subjectId, { meta = false } = {}) 
         id: String(q._id),
         stem: q.stem,
         options: q.options,
+        ...mediaView(q, { includeExplanation: true }),
         correctIndex: q.correctIndex,
         explanation: q.explanation ?? null,
         topicId: q.topicId ?? null,
@@ -127,7 +129,7 @@ export const uploadOfflineAttempt = async (studentId, body, now = new Date()) =>
     subject: subject._id,
     $or: [{ status: 'published' }, { status: { $exists: false } }, { status: null }],
   })
-    .select('stem options correctIndex explanation topic')
+    .select('stem options correctIndex explanation topic stemImageUrl optionImageUrls explanationImageUrl passageText passageImageUrl groupId groupOrder')
     .lean();
   if (found.length !== ids.length) {
     throw new AppError(422, 'UNKNOWN_QUESTION', 'This paper has a question we do not know.');
@@ -141,6 +143,7 @@ export const uploadOfflineAttempt = async (studentId, body, now = new Date()) =>
       question: q._id,
       stem: q.stem,
       options: q.options,
+      ...mediaSnapshot(q),
       correctOption: q.correctIndex,
       explanation: q.explanation,
       topic: q.topic,

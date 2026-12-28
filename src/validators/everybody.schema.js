@@ -298,6 +298,10 @@ const questionBody = {
   difficulty: z.enum(['easy', 'medium', 'hard']).optional(),
   explanation: z.string().trim().max(4000).optional(),
   explanationImageUrl: z.string().trim().max(2048).nullable().optional(),
+  passageText: z.string().trim().max(20000).nullable().optional(),
+  passageImageUrl: z.string().trim().max(2048).nullable().optional(),
+  groupId: z.string().trim().max(80).nullable().optional(),
+  groupOrder: z.coerce.number().int().min(0).max(999).optional(),
 };
 
 export const orgQuestionListSchema = z.object({
@@ -351,6 +355,10 @@ export const orgQuestionBulkSchema = z.object({
         difficulty: z.enum(['easy', 'medium', 'hard']).optional(),
         explanation: z.string().max(4000).optional(),
         explanationImageUrl: z.string().max(2048).nullable().optional(),
+        passageText: z.string().max(20000).nullable().optional(),
+        passageImageUrl: z.string().max(2048).nullable().optional(),
+        groupId: z.string().max(80).nullable().optional(),
+        groupOrder: z.coerce.number().int().min(0).max(999).optional(),
       }),
     )
     .max(500, 'At most 500 questions at a time.'),

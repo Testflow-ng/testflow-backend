@@ -6,6 +6,7 @@ import { AppError } from '../utils/AppError.js';
 import { shuffle } from '../utils/shuffle.js';
 import { EXAM_CONFIG } from '../config/exam.js';
 import { publishedQuestionFilter } from '../utils/publishedQuestion.js';
+import { mediaSnapshot, mediaView, selectGrouped } from '../utils/questionGroups.js';
 
 const OBJECT_ID = /^[0-9a-fA-F]{24}$/;
 
@@ -75,6 +76,7 @@ const toExamView = (session) => ({
     index,
     stem: question.stem,
     options: question.options,
+    ...mediaView(question),
     topic: question.topic ?? null,
     selectedOption: question.selectedOption ?? null,
     markedForReview: question.markedForReview,
@@ -98,6 +100,7 @@ const toResultView = (session) => ({
     index,
     stem: question.stem,
     options: question.options,
+    ...mediaView(question, { includeExplanation: true }),
     topic: question.topic ?? null,
     selectedOption: question.selectedOption ?? null,
     correctOption: question.correctOption,
@@ -159,37 +162,39 @@ export const startSession = async (
     available,
   );
 
-  const sampled = await Question.aggregate([
-    { $match: query },
-    { $sample: { size: count } },
-  ]);
+  // Group-aware sampling: a passage set is drawn whole or not at all, in
+  // groupOrder. Light projection first so a large bank is not loaded whole.
+  const poolIndex = await Question.find(query).select('_id groupId groupOrder createdAt').lean();
+  const picked = selectGrouped(poolIndex, count);
+  const rows = await Question.find({ _id: { $in: picked.map((row) => row._id) } }).lean();
+  const byId = new Map(rows.map((row) => [String(row._id), row]));
+  const sampled = picked.map((row) => byId.get(String(row._id))).filter(Boolean);
 
   if (!sampled.length) {
     throw new AppError(500, 'SAMPLING_FAILED', 'Could not retrieve questions. Please try again.');
   }
 
-  const questions = shuffle(
-    sampled.map((question) => {
-      const shuffledOptions = shuffle(question.options.map((option, i) => ({ option, i })));
-      return {
-        question: question._id,
-        stem: question.stem,
-        options: shuffledOptions.map((entry) => entry.option),
-        correctOption: shuffledOptions.findIndex((entry) => entry.i === question.correctIndex),
-        explanation: question.explanation,
-        topic: question.topic,
-        selectedOption: null,
-        markedForReview: false,
-      };
-    }),
-  );
+  const questions = sampled.map((question) => {
+    const shuffledOptions = shuffle(question.options.map((option, i) => ({ option, i })));
+    return {
+      question: question._id,
+      stem: question.stem,
+      options: shuffledOptions.map((entry) => entry.option),
+      ...mediaSnapshot(question, shuffledOptions.map((entry) => entry.i)),
+      correctOption: shuffledOptions.findIndex((entry) => entry.i === question.correctIndex),
+      explanation: question.explanation,
+      topic: question.topic,
+      selectedOption: null,
+      markedForReview: false,
+    };
+  });
 
   // Use the student's chosen time if provided (clamped), else default to
   // one minute per question.
   const durationMinutes = Math.min(
     Math.max(
       EXAM_CONFIG.minDurationMinutes,
-      requestedDuration ?? count * EXAM_CONFIG.minutesPerQuestion,
+      requestedDuration ?? questions.length * EXAM_CONFIG.minutesPerQuestion,
     ),
     EXAM_CONFIG.maxDurationMinutes,
   );

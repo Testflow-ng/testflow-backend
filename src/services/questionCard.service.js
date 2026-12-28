@@ -1,4 +1,5 @@
 import { Question } from '../models/Question.js';
+import { mediaView } from '../utils/questionGroups.js';
 
 /**
  * The one question shape the study screens, the admin report queue and the public question card
@@ -14,6 +15,7 @@ export const toQuestionCard = (question) => ({
   subjectCode: question.subject?.code ?? null,
   stem: question.stem,
   options: question.options,
+  ...mediaView(question, { includeExplanation: true }),
   correctOption: question.correctIndex,
   explanation: question.explanation ?? null,
   topic: question.topic ?? null,
@@ -50,6 +52,7 @@ export const toPublicQuestionCard = (question) => {
   const card = toQuestionCard(question);
   delete card.correctOption;
   delete card.explanation;
+  delete card.explanationImageUrl;
   // The admin's own title for the link, when they wrote one. Not answer data, and the share page
   // is the only reader.
   card.shareTitle = question.shareTitle ?? null;

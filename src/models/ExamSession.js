@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { snapshotMediaFields } from '../utils/questionGroups.js';
 
 /**
  * A per-question snapshot taken at session start. `options` is already shuffled
@@ -14,6 +15,7 @@ const sessionQuestionSchema = new mongoose.Schema(
     options: { type: [String], required: true },
     correctOption: { type: Number, required: true },
     explanation: { type: String },
+    ...snapshotMediaFields(),
     // Snapshotted so the printed report's topic breakdown is the paper the student actually
     // sat, even if the bank question is retopiced later.
     topic: { type: String, trim: true, maxlength: 160 },
@@ -83,6 +85,7 @@ examSessionSchema.set('toJSON', {
       ret.questions.forEach((question) => {
         delete question.correctOption;
         delete question.explanation;
+        delete question.explanationImageUrl;
       });
     }
     return ret;

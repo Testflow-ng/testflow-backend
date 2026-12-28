@@ -6,6 +6,7 @@ import { Settings } from '../models/Settings.js';
 import { AppError } from '../utils/AppError.js';
 import { shuffle } from '../utils/shuffle.js';
 import { publishedQuestionFilter } from '../utils/publishedQuestion.js';
+import { mediaSnapshot, mediaView, selectGrouped, shuffleGrouped } from '../utils/questionGroups.js';
 
 const OBJECT_ID = /^[0-9a-fA-F]{24}$/;
 
@@ -20,6 +21,7 @@ const questionView = (question, index) => ({
   subjectCode: question.subjectCode,
   stem: question.stem,
   options: question.options,
+  ...mediaView(question),
   topic: question.topic ?? null,
   selectedOption: question.selectedOption ?? null,
   markedForReview: Boolean(question.markedForReview),
@@ -55,6 +57,7 @@ const toResultView = (session) => ({
     ...questionView(question, index),
     correctOption: question.correctOption,
     explanation: question.explanation ?? null,
+    explanationImageUrl: question.explanationImageUrl ?? null,
     isCorrect: question.selectedOption === question.correctOption,
   })),
 });
@@ -135,10 +138,8 @@ export const startSession = async (studentId, { subjects: subjectRefs }) => {
 
   const allQuestions = [];
   for (const subject of subjects) {
-    const sampled = await Question.aggregate([
-      { $match: { subject: subject._id, ...publishedQuestionFilter } },
-      { $sample: { size: 10 } }
-    ]);
+    const pool = await Question.find({ subject: subject._id, ...publishedQuestionFilter }).lean();
+    const sampled = selectGrouped(pool, 10);
 
     if (sampled.length < 10) {
       throw new AppError(409, 'INSUFFICIENT_QUESTIONS', `Subject ${subject.code} does not have enough questions (need 10).`);
@@ -152,6 +153,7 @@ export const startSession = async (studentId, { subjects: subjectRefs }) => {
         subjectCode: subject.code,
         stem: q.stem,
         options: shuffledOptions.map(o => o.option),
+        ...mediaSnapshot(q, shuffledOptions.map(o => o.i)),
         correctOption: shuffledOptions.findIndex(o => o.i === q.correctIndex),
         explanation: q.explanation,
         topic: q.topic,
@@ -161,8 +163,8 @@ export const startSession = async (studentId, { subjects: subjectRefs }) => {
     });
   }
 
-  // Shuffle the final set of 40 questions so subjects are mixed together
-  const questions = shuffle(allQuestions);
+  // Shuffle the final set of 40 so subjects mix, keeping passage groups whole.
+  const questions = shuffleGrouped(allQuestions);
 
   const startedAt = new Date();
   const expiresAt = new Date(startedAt.getTime() + DURATION_MINUTES * 60 * 1000);

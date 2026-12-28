@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { snapshotMediaFields } from '../utils/questionGroups.js';
 
 const postUtmeQuestionSchema = new mongoose.Schema(
   {
@@ -9,6 +10,7 @@ const postUtmeQuestionSchema = new mongoose.Schema(
     options: { type: [String], required: true },
     correctOption: { type: Number, required: true },
     explanation: { type: String },
+    ...snapshotMediaFields(),
     // Snapshotted for the report's topic breakdown, same as the single-subject paper.
     topic: { type: String, trim: true, maxlength: 160 },
     selectedOption: { type: Number, default: null },
@@ -79,6 +81,7 @@ postUtmeSessionSchema.set('toJSON', {
       ret.questions.forEach((q) => {
         delete q.correctOption;
         delete q.explanation;
+    delete q.explanationImageUrl;
       });
     }
     return ret;
