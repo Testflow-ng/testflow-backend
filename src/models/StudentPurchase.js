@@ -50,6 +50,9 @@ const studentPurchaseSchema = new mongoose.Schema(
     transferInstructions: { type: transferInstructionsSchema },
     providerChannel: { type: String },
     providerTransactionId: { type: String },
+    // Paystack's cut (data.fees) captured at verification. Null = not reported
+    // (historic rows); net revenue is only computable where this is set.
+    providerFeeKobo: { type: Number, default: null, min: 0 },
     idempotencyKey: { type: String, unique: true, sparse: true },
     paidAt: { type: Date },
     verifiedAt: { type: Date },

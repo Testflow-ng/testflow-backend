@@ -27,10 +27,12 @@ import advertisingRoutes from './advertising.routes.js';
 import billingRoutes from './billing.routes.js';
 import notificationRoutes from './notification.routes.js';
 import webhooksRoutes from './webhooks.routes.js';
+import eventsRoutes from './events.routes.js';
 
 const router = Router();
 
 router.use('/public', publicRoutes);
+router.use('/events', eventsRoutes);
 // The tenant site API, i.e. the calls the frontend makes on an organisation's own address.
 router.use('/v1/public', tenantRoutes);
 router.use('/auth', authRoutes);

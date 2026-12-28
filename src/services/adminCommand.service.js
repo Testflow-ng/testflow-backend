@@ -248,6 +248,7 @@ export const FINANCE_STREAMS = Object.freeze({
     label: "Student pass",
     model: () => StudentPurchase,
     amountField: "amountKobo",
+    feeField: "providerFeeKobo",
     payerField: "user",
     orgField: null,
   },
@@ -255,6 +256,7 @@ export const FINANCE_STREAMS = Object.freeze({
     label: "Organisation subscriptions",
     model: () => SubscriptionPayment,
     amountField: "amountKobo",
+    feeField: "providerFeeKobo",
     payerField: null,
     orgField: "organization",
   },
@@ -262,6 +264,7 @@ export const FINANCE_STREAMS = Object.freeze({
     label: "Organisation student payments",
     model: () => OrgPayment,
     amountField: "grossKobo",
+    feeField: "paystackFeeKobo",
     payerField: "student",
     orgField: "organization",
   },
@@ -269,6 +272,7 @@ export const FINANCE_STREAMS = Object.freeze({
     label: "Ads marketplace",
     model: () => AdPayment,
     amountField: "amountKobo",
+    feeField: "providerFeeKobo",
     payerField: "advertiser",
     orgField: null,
   },
@@ -291,7 +295,7 @@ const FINANCE_DEFINITIONS = Object.freeze({
   refunded:
     "status=refunded, full gross amount (no partial-refund amount is stored), dated by refundedAt; org_subscription has no refundedAt so updatedAt is used and is approximate.",
   platformRevenue:
-    "student_pass + org_subscription + ads gross paid, plus the platformFeeKobo share of org_student. Gross of Paystack fees, which are not captured (org_student paystackFeeKobo stays 0 in the live flow).",
+    "student_pass + org_subscription + ads gross paid, plus the platformFeeKobo share of org_student. Provider (Paystack) fees are captured at verification from data.fees on every stream from 2026-12-28; historic rows have no fee, so net-of-fees is exact only where providerFeeKnownCount equals paidCount.",
   orgSplit:
     "org_student gross split at source: platformFeeKobo to TestFlow, orgShareKobo settled to the organisation. Payout mode is direct, so org share is settled, not a payable; OrgWithdrawal rows are wallet-mode artefacts unless wallet mode is enabled.",
   manualPostUtme:
@@ -309,7 +313,17 @@ const streamSummary = async (streamKey, range, extraSumFields = []) => {
   const def = FINANCE_STREAMS[streamKey];
   const model = def.model();
   const amount = `$${def.amountField}`;
-  const sums = { count: { $sum: 1 }, amountKobo: { $sum: amount } };
+  const fee = def.feeField ? `$${def.feeField}` : null;
+  const sums = {
+    count: { $sum: 1 },
+    amountKobo: { $sum: amount },
+    ...(fee
+      ? {
+          providerFeeKobo: { $sum: { $ifNull: [fee, 0] } },
+          providerFeeKnownCount: { $sum: { $cond: [{ $ne: [{ $ifNull: [fee, null] }, null] }, 1, 0] } },
+        }
+      : {}),
+  };
   for (const f of extraSumFields) sums[f] = { $sum: `$${f}` };
 
   const bucket = (statuses, dateField) => [
@@ -376,7 +390,12 @@ const streamSummary = async (streamKey, range, extraSumFields = []) => {
 
   const pick = (rows) => {
     const row = rows?.[0] ?? { count: 0, amountKobo: 0 };
-    const out = { count: row.count ?? 0, amountKobo: row.amountKobo ?? 0 };
+    const out = {
+      count: row.count ?? 0,
+      amountKobo: row.amountKobo ?? 0,
+      providerFeeKobo: row.providerFeeKobo ?? 0,
+      providerFeeKnownCount: row.providerFeeKnownCount ?? 0,
+    };
     for (const f of extraSumFields) out[f] = row[f] ?? 0;
     return out;
   };
@@ -465,6 +484,14 @@ export const financeSummary = async (range) => {
         (sum, s) => sum + s.pendingInitialized.count,
         0,
       ),
+      providerFeeKobo: streams.reduce((sum, s) => sum + (s.paid.providerFeeKobo ?? 0), 0),
+      providerFeeKnownCount: streams.reduce((sum, s) => sum + (s.paid.providerFeeKnownCount ?? 0), 0),
+      paidCount: streams.reduce((sum, s) => sum + s.paid.count, 0),
+      // Net of captured provider fees only; rows without a captured fee
+      // (historic) make this a floor, not exact net. See definitions.
+      platformRevenueNetOfCapturedFeesKobo:
+        platformRevenueKobo -
+        streams.reduce((sum, s) => sum + (s.paid.providerFeeKobo ?? 0), 0),
       refundedKobo: refundsKobo,
       refundedCount: streams.reduce((sum, s) => sum + s.refunded.count, 0),
     },
@@ -474,7 +501,7 @@ export const financeSummary = async (range) => {
       orgShareKobo: orgStudent.paid.orgShareKobo,
       paystackFeeKobo: orgStudent.paid.paystackFeeKobo,
       paystackFeeNote:
-        "paystackFeeKobo is not populated by the live checkout flow and stays 0; true net-of-provider-fees needs Paystack settlement reports.",
+        "paystackFeeKobo is captured from the Paystack verify/webhook fees field at settlement; rows settled before capture existed stay 0.",
     },
     payouts,
   };
@@ -510,6 +537,12 @@ const transactionPipeline = (streamKey, match) => {
           streamKey === "org_student" ? "$platformFeeKobo" : null,
         orgShareKobo: streamKey === "org_student" ? "$orgShareKobo" : null,
         feeKobo: streamKey === "payout" ? "$feeKobo" : null,
+        providerFeeKobo:
+          streamKey === "org_student"
+            ? "$paystackFeeKobo"
+            : streamKey === "payout"
+              ? null
+              : { $ifNull: ["$providerFeeKobo", null] },
         netKobo: streamKey === "payout" ? "$netKobo" : null,
         detail: {
           $ifNull: [
@@ -2870,7 +2903,7 @@ export const getEverybody = async () => {
 /* ------------------------------------------------------------------- system */
 
 export const MISSING_INSTRUMENTATION = Object.freeze([
-  "Provider (Paystack) fees are not captured on any stream; org_student paystackFeeKobo stays 0 in the live flow, so net-of-fees revenue needs settlement reports.",
+  "Provider (Paystack) fees are captured at verification from 2026-12-28; historic paid rows have no captured fee, so net-of-fees for older ranges needs Paystack settlement reports.",
   "No partial-refund amount anywhere; SubscriptionPayment has no refundedAt/refundId, so its refund dating uses updatedAt and is approximate.",
   "Manual Post-UTME payments store no amount or payment date; revenue for that stream cannot be reconstructed, only verified headcount.",
   "Google AdSense reporting is not implemented; there is no AdSense revenue data (absent, not zero).",

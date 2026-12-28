@@ -9,6 +9,8 @@ import { OrgExam } from '../models/OrgExam.js';
 import { User } from '../models/User.js';
 import { AppError } from '../utils/AppError.js';
 import { recordAction } from './audit.service.js';
+import { extractProviderFeeKobo } from '../utils/paystackFee.js';
+import { trackServerEvent } from './productAnalytics.service.js';
 import { entitlementsFor, requireWritableSubscription } from './entitlements.js';
 import { sendPlanChangeEmail } from './email.service.js';
 import {
@@ -331,7 +333,8 @@ export const healPaidSubscription = async (organizationId) => {
   return activateOnce(payment);
 };
 
-const settlePaid = async (payment, { amountKobo, currency, paidAt, transferInstructions, channel, transactionId }) => {
+const settlePaid = async (payment, { amountKobo, currency, paidAt, transferInstructions, channel, transactionId, providerFeeKobo, fees, raw }) => {
+  const capturedFeeKobo = extractProviderFeeKobo({ providerFeeKobo, fees, raw });
   if (Number(amountKobo) !== Number(payment.amountKobo) || String(currency).toUpperCase() !== String(payment.currency).toUpperCase()) {
     await SubscriptionPayment.updateOne(
       { _id: payment._id, status: { $in: ['initialized', 'failed', 'abandoned'] } },
@@ -351,6 +354,7 @@ const settlePaid = async (payment, { amountKobo, currency, paidAt, transferInstr
         ...(transferInstructions ? { transferInstructions } : {}),
         ...(channel ? { providerChannel: channel } : {}),
         ...(transactionId ? { providerTransactionId: String(transactionId) } : {}),
+        ...(capturedFeeKobo != null ? { providerFeeKobo: capturedFeeKobo } : {}),
       },
     },
     { new: true },
@@ -362,6 +366,7 @@ const settlePaid = async (payment, { amountKobo, currency, paidAt, transferInstr
     return { status: 'paid', duplicate: true, payment: current, subscription: sub };
   }
   const sub = await activateOnce(claimed);
+  trackServerEvent('subscription_verified', { organizationId: claimed.organization, properties: { planKey: claimed.planKey, stream: 'org_subscription', amountKobo: claimed.amountKobo } });
   return { status: 'paid', duplicate: false, payment: claimed, subscription: sub };
 };
 
@@ -450,6 +455,7 @@ export const handleSubscriptionWebhook = async (rawBody, signature, body) => {
     transferInstructions,
     channel: body?.data?.channel,
     transactionId: body?.data?.id,
+    providerFeeKobo: body?.data?.fees ?? null,
   });
   await markProcessed();
   return { handled: true, duplicate: result.duplicate, status: result.status };

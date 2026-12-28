@@ -28,6 +28,7 @@ const adPaymentSchema = new mongoose.Schema(
     provider: { type: String, required: true },
     authorizationUrl: String,
     providerTransactionId: String,
+    providerFeeKobo: { type: Number, default: null, min: 0 },
     status: { type: String, enum: ['initialized', 'paid', 'failed', 'abandoned', 'refunding', 'refunded'], default: 'initialized' },
     paidAt: Date,
     verifiedAt: Date,

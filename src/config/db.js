@@ -14,7 +14,13 @@ export async function connectDB() {
   mongoose.connection.on('error', (err) => logger.error('MongoDB connection error', err));
   mongoose.connection.on('disconnected', () => logger.warn('MongoDB disconnected'));
 
-  await mongoose.connect(config.MONGODB_URI);
+  await mongoose.connect(config.MONGODB_URI, {
+    maxPoolSize: config.MONGO_MAX_POOL_SIZE,
+    minPoolSize: config.MONGO_MIN_POOL_SIZE,
+    serverSelectionTimeoutMS: config.MONGO_SERVER_SELECTION_TIMEOUT_MS,
+    socketTimeoutMS: config.MONGO_SOCKET_TIMEOUT_MS,
+    maxIdleTimeMS: 60_000,
+  });
 }
 
 export async function disconnectDB() {

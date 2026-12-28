@@ -9,6 +9,7 @@ import { Settings } from './models/Settings.js';
 import { Question } from './models/Question.js';
 import { syncStudentPlansCache } from './config/plans.js';
 import { logger } from './utils/logger.js';
+import { captureError } from './services/errorTracking.service.js';
 
 const start = async () => {
   await connectDB();
@@ -55,13 +56,13 @@ const start = async () => {
   // Log unhandled rejections but keep serving — one stray rejection must not
   // take the whole API down.
   process.on('unhandledRejection', (reason) => {
-    logger.error('Unhandled promise rejection', reason);
+    captureError({ error: reason instanceof Error ? reason : new Error(String(reason)), route: 'process:unhandledRejection', statusCode: 500 });
   });
 
   // An uncaught synchronous exception leaves the process in an undefined state:
   // log and shut down in a controlled way.
   process.on('uncaughtException', (error) => {
-    logger.error('Uncaught exception', error);
+    captureError({ error, route: 'process:uncaughtException', statusCode: 500 });
     shutdown('uncaughtException');
   });
 };
