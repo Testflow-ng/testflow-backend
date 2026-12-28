@@ -11,8 +11,8 @@ import * as content from '../services/orgContent.service.js';
 import * as sitting from '../services/orgExamSitting.service.js';
 import * as payments from '../services/orgStudentPayments.service.js';
 import * as library from '../services/orgLibrary.service.js';
-import { setOrgCookies, clearOrgCookies, verifyRefreshToken } from '../services/token.service.js';
-import { ORG_REFRESH_COOKIE } from '../config/cookies.js';
+import { setOrgCookies, clearOrgCookies, verifyRefreshToken, newCsrfToken } from '../services/token.service.js';
+import { ORG_REFRESH_COOKIE, ORG_CSRF_COOKIE, csrfCookieOptions } from '../config/cookies.js';
 import { User } from '../models/User.js';
 import { OrgMembership } from '../models/OrgMembership.js';
 import { recordAction } from '../services/audit.service.js';
@@ -133,7 +133,12 @@ export const getExams = asyncHandler(async (req, res) => {
 /** GET /api/v1/public/auth/me */
 export const me = asyncHandler(async (req, res) => {
   await requireStudent(req.tenant.org._id, req.user);
-  res.json({ user: req.user });
+  let csrfToken = req.cookies?.[ORG_CSRF_COOKIE];
+  if (!csrfToken) {
+    csrfToken = newCsrfToken();
+    res.cookie(ORG_CSRF_COOKIE, csrfToken, csrfCookieOptions());
+  }
+  res.json({ user: req.user, csrfToken });
 });
 
 /** GET /api/v1/public/announcements — visible posts, pinned first. */
@@ -256,30 +261,30 @@ export const register = asyncHandler(async (req, res) => {
     actorId: user._id, action: 'TENANT_REGISTER', targetId: req.tenant.org._id, targetType: 'Organization',
     metadata: { host: req.tenant.host }, req,
   });
-  await setOrgCookies(res, user, req.tenant.org._id);
-  res.status(201).json({ user });
+  const csrfToken = await setOrgCookies(res, user, req.tenant.org._id);
+  res.status(201).json({ user, csrfToken });
 });
 
 /** POST /api/v1/public/auth/login — only a student of this organisation. */
 export const login = asyncHandler(async (req, res) => {
   const { user } = await identity.loginAccount(req.body, req);
   await googleAuth.joinOrg(req.tenant.org, user); // member or invited only; removed stays removed
-  await setOrgCookies(res, user, req.tenant.org._id);
-  res.json({ user });
+  const csrfToken = await setOrgCookies(res, user, req.tenant.org._id);
+  res.json({ user, csrfToken });
 });
 
 /** POST /api/v1/public/auth/google/complete — trade the one-time handoff code for a session on this site. */
 export const googleComplete = asyncHandler(async (req, res) => {
   const user = await googleAuth.completeHandoff({ code: req.body.code, org: req.tenant.org, host: req.tenant.host }, req);
-  await setOrgCookies(res, user, req.tenant.org._id);
-  res.json({ user });
+  const csrfToken = await setOrgCookies(res, user, req.tenant.org._id);
+  res.json({ user, csrfToken });
 });
 
 /** POST /api/v1/public/auth/testflow/complete — redeem a "Log in with Testflow" code with its PKCE verifier. */
 export const testflowComplete = asyncHandler(async (req, res) => {
   const user = await googleAuth.completeTestflow({ ...req.body, org: req.tenant.org }, req);
-  await setOrgCookies(res, user, req.tenant.org._id);
-  res.json({ user });
+  const csrfToken = await setOrgCookies(res, user, req.tenant.org._id);
+  res.json({ user, csrfToken });
 });
 
 /** POST /api/v1/public/auth/refresh — renew this site's own session. */
@@ -297,8 +302,8 @@ export const refresh = asyncHandler(async (req, res) => {
   if ((user.orgTokenVersion ?? 0) !== (payload.otv ?? -1)) throw fail();
   assertNotSuspended(user);
   await requireStudent(req.tenant.org._id, user);
-  await setOrgCookies(res, user, req.tenant.org._id);
-  res.json({ ok: true });
+  const csrfToken = await setOrgCookies(res, user, req.tenant.org._id);
+  res.json({ ok: true, csrfToken });
 });
 
 /** POST /api/v1/public/auth/logout — ends this site's session only; Testflow's stays. */
