@@ -66,11 +66,8 @@ const requireCourse = (slugInput) => {
   return course;
 };
 
-/** Published questions only; legacy rows without a status count as published. */
-export const publishedQuestionFilter = Object.freeze({
-  isActive: true,
-  $or: [{ status: 'published' }, { status: { $exists: false } }, { status: null }],
-});
+export { publishedQuestionFilter } from '../utils/publishedQuestion.js';
+import { publishedQuestionFilter } from '../utils/publishedQuestion.js';
 
 export const publicBookView = (book) => ({
   id: String(book._id),

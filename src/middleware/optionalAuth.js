@@ -3,6 +3,7 @@ import { ACCESS_COOKIE } from '../config/cookies.js';
 import { User } from '../models/User.js';
 import { defaultActiveProduct } from '../utils/identity.js';
 import { asyncHandler } from './asyncHandler.js';
+import { isSuspended } from '../utils/accountStatus.js';
 
 /**
  * Attach `req.user` when a valid session is present, and continue silently when it is not.
@@ -19,7 +20,7 @@ export const optionalAuth = asyncHandler(async (req, _res, next) => {
   try {
     const payload = verifyAccessToken(token);
     const user = await User.findById(payload.sub).select('+tokenVersion');
-    if (user && (user.tokenVersion ?? 0) === payload.tv) {
+    if (user && !isSuspended(user) && (user.tokenVersion ?? 0) === payload.tv) {
       req.user = user;
       req.activeProduct = defaultActiveProduct(user, payload.ap);
       req.authVia = req.cookies?.[ACCESS_COOKIE] ? 'cookie' : 'bearer';

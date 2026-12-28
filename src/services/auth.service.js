@@ -4,6 +4,7 @@ import { AppError } from '../utils/AppError.js';
 import { generateToken, hashToken } from '../utils/tokens.js';
 import { sendVerificationEmail, sendPasswordResetEmail } from './email.service.js';
 import { logger } from '../utils/logger.js';
+import { assertNotSuspended } from '../utils/accountStatus.js';
 
 const VERIFY_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const RESET_TTL_MS = 30 * 60 * 1000; // 30 minutes
@@ -66,6 +67,7 @@ export const login = async ({ email, password }) => {
   if (!user || !passwordOk) {
     throw new AppError(401, 'INVALID_CREDENTIALS', 'Incorrect email or password.');
   }
+  assertNotSuspended(user);
   user.lastLoginAt = new Date();
   await user.save();
   return user;
@@ -76,6 +78,7 @@ export const getRefreshedUser = async (payload) => {
   if (!user || (user.tokenVersion ?? 0) !== payload.tv) {
     throw new AppError(401, 'INVALID_REFRESH', 'Your session has expired. Please sign in again.');
   }
+  assertNotSuspended(user);
   return user;
 };
 

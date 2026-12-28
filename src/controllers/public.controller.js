@@ -12,6 +12,7 @@ import { requestOrigin } from '../utils/requestOrigin.js';
 import { missingPageHtml, questionPageHtml } from '../utils/shareHtml.js';
 import { toPublicQuestionCard } from '../services/questionCard.service.js';
 import { questionCardPng } from '../services/ogImage.service.js';
+import { publishedQuestionFilter } from '../utils/publishedQuestion.js';
 
 const QUESTION_ID = /^[0-9a-fA-F]{24}$/;
 
@@ -24,14 +25,14 @@ const QUESTION_ID = /^[0-9a-fA-F]{24}$/;
  */
 const findShareableQuestion = async (id) =>
   QUESTION_ID.test(String(id))
-    ? Question.findOne({ _id: id, isActive: true, isShareable: { $ne: false } })
+    ? Question.findOne({ _id: id, ...publishedQuestionFilter, isShareable: { $ne: false } })
         .populate('subject', 'code')
         .lean()
     : null;
 
 export const getPublicStats = asyncHandler(async (req, res) => {
   const [questions, students, exams, subjects] = await Promise.all([
-    Question.countDocuments({ isActive: true }),
+    Question.countDocuments({ ...publishedQuestionFilter }),
     User.countDocuments(studentQuery()),
     ExamSession.countDocuments({ status: 'submitted' }),
     Subject.countDocuments({ isActive: true })

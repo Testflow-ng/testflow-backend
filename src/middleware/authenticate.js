@@ -4,6 +4,7 @@ import { User } from '../models/User.js';
 import { AppError } from '../utils/AppError.js';
 import { defaultActiveProduct } from '../utils/identity.js';
 import { asyncHandler } from './asyncHandler.js';
+import { assertNotSuspended } from '../utils/accountStatus.js';
 
 /**
  * Bearer/cookie session check, shared by `authenticate` and `optionalUser`. Throws so callers can fail closed.
@@ -26,6 +27,7 @@ const sessionUser = async (req) => {
   if (!user || (user.tokenVersion ?? 0) !== payload.tv) {
     throw new AppError(401, 'UNAUTHENTICATED', 'Your session is no longer valid.');
   }
+  assertNotSuspended(user);
 
   return { user, payload };
 };

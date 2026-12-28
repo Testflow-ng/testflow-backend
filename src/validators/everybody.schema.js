@@ -48,6 +48,7 @@ export const updateOrgSchema = z.object({
       name: orgName.optional(),
       contactEmail: email.optional(),
       timezone: z.string().trim().max(64).optional(),
+      joinPolicy: z.enum(['invite_only', 'open']).optional(),
     })
     .strict(),
 });

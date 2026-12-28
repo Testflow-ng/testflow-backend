@@ -30,6 +30,10 @@ const organizationSchema = new mongoose.Schema(
     name: { type: String, required: true, trim: true, minlength: 2, maxlength: 120 },
     slug: { type: String, required: true, unique: true, lowercase: true, trim: true, minlength: 2, maxlength: 40 },
     status: { type: String, enum: ['active', 'suspended', 'closed'], default: 'active', index: true },
+    // Who may become a student on the tenant site. Default invite_only: the organisation adds
+    // or invites its students (existing members keep access). 'open' is an explicit opt-in to
+    // walk-in sign-up, still subject to the plan student cap and removed/suspended blocks.
+    joinPolicy: { type: String, enum: ['invite_only', 'open'], default: 'invite_only' },
     ownerUser: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
     contactEmail: { type: String, lowercase: true, trim: true, maxlength: 254 },
     timezone: { type: String, trim: true, maxlength: 64, default: 'Africa/Lagos' },

@@ -18,7 +18,7 @@ router.use(authenticate, authorize('admin'));
 router.get('/stats', admin.getDashboardStats);
 router.get('/activity', admin.getActivityFeed);
 router.get('/settings', admin.getSettings);
-router.patch('/settings', admin.updateSettings);
+router.patch('/settings', authorize('super_admin'), admin.updateSettings);
 router.get('/students', admin.listStudents);
 router.post('/students', admin.createStudent);
 router.patch('/students/:id/reset-password', admin.resetUserPassword);

@@ -15,6 +15,28 @@ import * as dataRetentionService from '../services/dataRetention.service.js';
 import { AppError } from '../utils/AppError.js';
 import { asyncHandler } from '../middleware/asyncHandler.js';
 import mongoose from 'mongoose';
+import { z } from 'zod';
+
+/**
+ * Staff-target guard for account actions (password reset, suspend, Post-UTME verify).
+ * A normal admin may only act on students. A super_admin may act on admins and students,
+ * but never on a super_admin through the API: that account recovers through the runbook,
+ * so one compromised staff session cannot take over the platform.
+ */
+const assertCanActOnUser = (actor, target) => {
+  if (target.role === 'super_admin') {
+    throw new AppError(403, 'FORBIDDEN', 'Super admin accounts cannot be changed through this endpoint.');
+  }
+  if (target.role === 'admin' && actor?.role !== 'super_admin') {
+    throw new AppError(403, 'FORBIDDEN', 'Only a super admin can change an admin account.');
+  }
+};
+
+const assertSuperAdmin = (actor) => {
+  if (actor?.role !== 'super_admin') {
+    throw new AppError(403, 'FORBIDDEN', 'Only a super admin can change platform settings.');
+  }
+};
 
 export const getDashboardStats = asyncHandler(async (req, res) => {
   const now = new Date();
@@ -229,7 +251,7 @@ export const promoteToAdmin = asyncHandler(async (req, res) => {
     throw new AppError(400, 'INVALID_INPUT', 'Email is required.');
   }
 
-  const user = await User.findOne({ email });
+  const user = await User.findOne({ email }).select('+tokenVersion');
   if (!user) {
     throw new AppError(404, 'USER_NOT_FOUND', 'User not found with that email.');
   }
@@ -255,7 +277,7 @@ export const promoteToAdmin = asyncHandler(async (req, res) => {
 });
 
 export const demoteAdmin = asyncHandler(async (req, res) => {
-  const user = await User.findById(req.params.id);
+  const user = await User.findById(req.params.id).select('+tokenVersion');
   if (!user) throw new AppError(404, 'USER_NOT_FOUND', 'User not found.');
 
   if (user.role === 'super_admin') {
@@ -303,13 +325,14 @@ export const deleteUser = asyncHandler(async (req, res) => {
 });
 
 export const resetUserPassword = asyncHandler(async (req, res) => {
-  const { password } = req.body;
-  if (!password) {
-    throw new AppError(400, 'INVALID_INPUT', 'Password is required.');
+  const { password } = req.body ?? {};
+  if (typeof password !== 'string' || password.length < 8 || password.length > 200) {
+    throw new AppError(422, 'INVALID_INPUT', 'Password must be at least 8 characters.');
   }
 
   const user = await User.findById(req.params.id).select('+tokenVersion');
   if (!user) throw new AppError(404, 'USER_NOT_FOUND', 'User not found.');
+  assertCanActOnUser(req.user, user);
 
   user.passwordHash = password; // pre-save hook hashes it
   user.tokenVersion = (user.tokenVersion ?? 0) + 1; // invalidate all sessions
@@ -327,10 +350,16 @@ export const resetUserPassword = asyncHandler(async (req, res) => {
 });
 
 export const toggleUserStatus = asyncHandler(async (req, res) => {
-  const user = await User.findById(req.params.id);
+  const user = await User.findById(req.params.id).select('+tokenVersion');
   if (!user) throw new AppError(404, 'USER_NOT_FOUND', 'User not found.');
+  assertCanActOnUser(req.user, user);
 
-  user.isEmailVerified = !user.isEmailVerified; // We'll use this as an active/inactive toggle
+  // Real suspension: auth checks `status` on session, login, refresh, tenant and MCP paths.
+  // Bumping tokenVersion also kills every outstanding main-app token immediately.
+  const suspending = user.status !== 'suspended';
+  user.status = suspending ? 'suspended' : 'active';
+  user.suspendedAt = suspending ? new Date() : null;
+  user.tokenVersion = (user.tokenVersion ?? 0) + 1;
   await user.save();
 
   await auditService.recordAction({
@@ -338,7 +367,7 @@ export const toggleUserStatus = asyncHandler(async (req, res) => {
     action: 'TOGGLE_USER_STATUS',
     targetId: user._id,
     targetType: 'User',
-    metadata: { status: user.isEmailVerified ? 'active' : 'suspended' },
+    metadata: { status: user.status },
     req
   });
 
@@ -346,15 +375,16 @@ export const toggleUserStatus = asyncHandler(async (req, res) => {
 });
 
 export const verifyPostUtme = asyncHandler(async (req, res) => {
-  const { verificationCode } = req.body;
+  const { verificationCode } = req.body ?? {};
   if (!verificationCode) {
     throw new AppError(400, 'INVALID_INPUT', 'Verification code is required.');
   }
 
-  const user = await User.findOne({ verificationCode: verificationCode.toUpperCase() });
+  const user = await User.findOne({ verificationCode: String(verificationCode).toUpperCase() });
   if (!user) {
     throw new AppError(404, 'USER_NOT_FOUND', 'No user found with this verification code.');
   }
+  assertCanActOnUser(req.user, user);
 
   if (user.isPostUtmePaid) {
     throw new AppError(400, 'ALREADY_PAID', 'This user is already verified for Post-UTME.');
@@ -383,25 +413,57 @@ export const getSettings = asyncHandler(async (req, res) => {
   res.json({ settings: sObj });
 });
 
+// Settings carry prices, the platform cut and the public payment bank account: super_admin
+// only, allow-listed fields, prices never negative. Unknown keys are refused, not assigned.
+const updateSettingsSchema = z.object({
+  isPostUtmeActive: z.boolean().optional(),
+  isLibraryOpen: z.boolean().optional(),
+  postUtmePrice: z.number().finite().min(0).optional(),
+  paymentAccountNumber: z.string().trim().min(1).max(34).optional(),
+  paymentBankName: z.string().trim().min(1).max(80).optional(),
+  paymentAccountName: z.string().trim().min(1).max(120).optional(),
+  platformPercent: z.number().finite().min(0).max(50).optional(),
+  studentPlans: z.array(z.object({
+    key: z.string().trim().min(1).max(40),
+    name: z.string().trim().min(1).max(80),
+    description: z.string().max(300).optional(),
+    priceMinor: z.number().int().min(0),
+    currency: z.string().trim().length(3).optional(),
+    durationDays: z.number().int().min(1).max(3650),
+    available: z.boolean().optional(),
+    comingSoon: z.boolean().optional(),
+  }).strict()).max(20).optional(),
+  orgPlans: z.array(z.object({
+    key: z.string().trim().min(1).max(40),
+    priceMinor: z.number().int().min(0).optional(),
+    available: z.boolean().optional(),
+  }).strict()).max(20).optional(),
+}).strict();
+
 export const updateSettings = asyncHandler(async (req, res) => {
+  assertSuperAdmin(req.user);
+  const parsed = updateSettingsSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    throw new AppError(422, 'VALIDATION_ERROR', 'Settings payload is not valid.');
+  }
+  const { orgPlans, studentPlans, ...rest } = parsed.data;
   const settings = await Settings.getInstance();
-  const { orgPlans, studentPlans, ...rest } = req.body;
   Object.assign(settings, rest);
-  if (Array.isArray(studentPlans)) {
+  if (studentPlans) {
     settings.studentPlans = studentPlans;
     syncStudentPlansCache(studentPlans);
   }
   await settings.save();
 
-  if (Array.isArray(orgPlans)) {
+  if (orgPlans) {
     for (const op of orgPlans) {
-      if (op.key && op.priceMinor !== undefined) {
+      if (op.priceMinor !== undefined || op.available !== undefined) {
         await PlanDefinition.findOneAndUpdate(
           { key: op.key },
           {
             $set: {
-              priceMinor: Math.max(0, Math.round(Number(op.priceMinor))),
-              ...(op.available !== undefined ? { available: Boolean(op.available) } : {}),
+              ...(op.priceMinor !== undefined ? { priceMinor: op.priceMinor } : {}),
+              ...(op.available !== undefined ? { available: op.available } : {}),
             },
           },
         );
@@ -418,7 +480,7 @@ export const updateSettings = asyncHandler(async (req, res) => {
     action: 'UPDATE_SETTINGS',
     targetId: settings._id,
     targetType: 'Settings',
-    metadata: req.body,
+    metadata: { fields: Object.keys(parsed.data) },
     req,
   });
 

@@ -144,7 +144,7 @@ export const ADMIN_TOOLS = [
   define({ name: 'testflow_admin_dashboard', scope: 'reports:read', handler: admin.getDashboardStats, description: 'Full admin dashboard stats.' }),
   define({ name: 'testflow_admin_activity', scope: 'audit:read', handler: admin.getActivityFeed, description: 'Admin activity feed. query: { limit }.' }),
   define({ name: 'testflow_get_settings', scope: 'settings:read', handler: admin.getSettings, description: 'Platform settings and org plans.' }),
-  define({ name: 'testflow_update_settings', scope: 'settings:write', write: true, confirm: true, handler: admin.updateSettings, description: 'Update platform settings / plan prices. body: settings fields.' }),
+  define({ name: 'testflow_update_settings', scope: 'settings:write', write: true, confirm: true, superAdmin: true, handler: admin.updateSettings, description: 'Update platform settings / plan prices. Super-admin only. body: settings fields.' }),
   define({ name: 'testflow_list_students', scope: 'users:read', handler: admin.listStudents, description: 'List/search students. query: { page, limit, search }.' }),
   define({ name: 'testflow_create_student', scope: 'users:write', write: true, handler: admin.createStudent, description: 'Create a student. body: { fullName, email, matricNumber, password }.' }),
   define({ name: 'testflow_reset_user_password', scope: 'users:write', write: true, confirm: true, handler: admin.resetUserPassword, description: 'Reset a user password and sign them out everywhere. params: { id }, body: { password }.' }),

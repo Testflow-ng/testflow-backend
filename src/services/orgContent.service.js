@@ -16,6 +16,7 @@ import { entitlementsFor, requireWritableSubscription } from './entitlements.js'
 import { canUseLiveCbtPerk } from './orgPerks.service.js';
 import { pushToOrgStudents } from './orgNotify.service.js';
 import { storeOrgBookFile } from './orgMedia.service.js';
+import { assertStudentCap } from './orgJoin.service.js';
 
 /**
  * The organisation console's content: exams, the question bank, the books on its shelf, and the
@@ -1040,6 +1041,10 @@ export const listStudents = async (orgId, { page = 1, limit = 20, search, role =
 /** Suspend or reinstate a student. The membership id is the student id used in the console. */
 export const setStudentStatus = async (orgId, studentId, status) => {
   await requireWritableSubscription(orgId);
+  if (status === 'active') {
+    const current = await OrgMembership.findOne({ _id: studentId, organization: orgId, role: 'student' }).select('status').lean();
+    if (current && current.status !== 'active') await assertStudentCap(orgId);
+  }
   const m = await OrgMembership.findOneAndUpdate(
     { _id: studentId, organization: orgId, role: 'student', status: { $in: ['active', 'suspended'] } },
     { $set: { status } },

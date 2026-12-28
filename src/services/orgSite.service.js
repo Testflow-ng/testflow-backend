@@ -140,10 +140,13 @@ export const uploadSiteAsset = async (org, file, kind = 'image', actorId) => {
  * public site needs it, tenant sign-in does not).
  */
 export const findSiteByHostname = async (hostname) => {
-  const host = String(hostname ?? '').toLowerCase().replace(/:\d+$/, '');
+  const host = String(hostname ?? '').trim().toLowerCase().replace(/:\d+$/, '').replace(/\.$/, '');
   if (!host) return null;
 
+  // Only a verified, active domain resolves. A pending/failed/unverified row resolves to
+  // nothing and must not fall through to the slug fallback either.
   const domain = await OrgDomain.findOne({ hostname: host, status: { $ne: 'removed' } }).lean();
+  if (domain && !(domain.status === 'active' && domain.verifiedAt)) return null;
   let orgId = domain?.organization ?? null;
 
   if (!orgId && host.endsWith('.testflow.com.ng')) {
@@ -157,7 +160,7 @@ export const findSiteByHostname = async (hostname) => {
   if (!orgId) return null;
 
   const [org, config] = await Promise.all([
-    Organization.findById(orgId).select('name slug status').lean(),
+    Organization.findById(orgId).select('name slug status joinPolicy').lean(),
     SiteConfig.findOne({ organization: orgId }).lean(),
   ]);
   if (!org || org.status !== 'active') return null;
