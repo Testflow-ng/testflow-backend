@@ -4,7 +4,8 @@ import { AdvertiserProfile } from '../models/AdvertiserProfile.js';
 import { AdAsset } from '../models/AdAsset.js';
 import { AppError } from '../utils/AppError.js';
 import * as identity from '../services/identity.service.js';
-import { setAuthCookies } from '../services/token.service.js';
+import { setAuthCookies, newCsrfToken } from '../services/token.service.js';
+import { CSRF_COOKIE, csrfCookieOptions } from '../config/cookies.js';
 import * as campaigns from '../services/ads/campaign.service.js';
 import * as payments from '../services/ads/payment.service.js';
 import * as analytics from '../services/ads/analytics.service.js';
@@ -33,7 +34,12 @@ export const login = asyncHandler(async (req, res) => {
 
 export const me = asyncHandler(async (req, res) => {
   const payload = await identity.accountPayload(req.user, req.activeProduct);
-  res.json({ ...payload, profile: await profileOf(req.user._id) });
+  let csrfToken = req.cookies?.[CSRF_COOKIE];
+  if (!csrfToken) {
+    csrfToken = newCsrfToken();
+    res.cookie(CSRF_COOKIE, csrfToken, csrfCookieOptions());
+  }
+  res.json({ ...payload, profile: await profileOf(req.user._id), csrfToken });
 });
 
 export const updateProfile = asyncHandler(async (req, res) => {

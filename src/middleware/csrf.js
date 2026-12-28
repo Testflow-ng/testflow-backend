@@ -14,8 +14,16 @@ const SKIP_ALL = [
   '/api/v1/everybody/subscriptions/webhook',
   '/api/webhooks/paystack',
 ];
+// Refresh is exempt too: its cookie is path-scoped to the refresh route, the
+// CSRF cookie may be unreadable on the page host (set by the API host), and
+// an expired access cookie cannot fetch a fresh token first. The origin
+// check above still applies to every route listed here.
 const SKIP_TOKEN = ['/api/auth/login', '/api/auth/register', '/api/auth/forgot-password', '/api/auth/reset-password',
-  '/api/auth/verify-email', '/api/auth/resend-verification', '/api/auth/oauth/token', '/api/ads/auth/login', '/api/ads/auth/register'];
+  '/api/auth/verify-email', '/api/auth/resend-verification', '/api/auth/oauth/token', '/api/auth/refresh',
+  '/api/ads/auth/login', '/api/ads/auth/register',
+  '/api/v1/public/auth/login', '/api/v1/public/auth/register',
+  '/api/v1/public/auth/google/complete', '/api/v1/public/auth/testflow/complete',
+  '/api/v1/public/auth/refresh'];
 
 const same = (a, b) => {
   const x = Buffer.from(String(a ?? ''));

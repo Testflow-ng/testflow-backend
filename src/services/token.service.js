@@ -69,7 +69,9 @@ export const setOrgCookies = async (res, user, orgId) => {
   const refresh = jwt.sign({ sub, org: true, oid, otv }, config.JWT_REFRESH_SECRET, { expiresIn: config.JWT_REFRESH_EXPIRES_IN });
   res.cookie(ORG_ACCESS_COOKIE, access, accessCookieOptions());
   res.cookie(ORG_REFRESH_COOKIE, refresh, { ...refreshCookieOptions(), path: ORG_REFRESH_PATH });
-  res.cookie(ORG_CSRF_COOKIE, newCsrfToken(), csrfCookieOptions());
+  const csrf = newCsrfToken();
+  res.cookie(ORG_CSRF_COOKIE, csrf, csrfCookieOptions());
+  return csrf;
 };
 
 export const clearOrgCookies = (res) => {
