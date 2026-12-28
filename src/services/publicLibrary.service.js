@@ -49,6 +49,17 @@ const assertPublicCoursePages = () => {
   }
 };
 
+/**
+ * Legacy bulk imports stored some subject codes with a space ("CHM 102",
+ * "SEN 106") while course pages normalise to "CHM102". Match every stored
+ * variant of the same code so those questions are not hidden / 404.
+ */
+export const courseCodeVariantRegex = (code) => {
+  const match = String(code ?? '').match(/^([A-Z]{2,6})(\d{2,4}[A-Z]?)$/);
+  if (!match) return null;
+  return new RegExp(`^\\s*${match[1]}[\\s_-]*${match[2]}\\s*$`, 'i');
+};
+
 const requireCourse = (slugInput) => {
   const course = normalizeCourseSlug(slugInput);
   if (!course) throw new AppError(400, 'INVALID_COURSE_SLUG', 'That is not a course code like mth-101.');
@@ -126,22 +137,26 @@ export const getPublicCourse = async (slugInput) => {
   const { code, slug, displayCode } = requireCourse(slugInput);
   const policy = libraryAccess();
 
-  const subject = await Subject.findOne({ code }).lean();
-  const activeSubject = subject?.isActive ? subject : null;
+  const codePattern = courseCodeVariantRegex(code);
+  const subjects = await Subject.find({ code: codePattern }).lean();
+  const activeSubjects = subjects.filter((s) => s.isActive);
+  const activeSubject =
+    activeSubjects.find((s) => s.code === code) ?? activeSubjects[0] ?? null;
+  const activeSubjectIds = activeSubjects.map((s) => s._id);
 
   const [books, notes, questionCount, topics, sample] = await Promise.all([
-    Book.find({ code, published: true }).sort({ bookType: 1, updatedAt: -1 }).limit(100).lean(),
+    Book.find({ code: codePattern, published: true }).sort({ bookType: 1, updatedAt: -1 }).limit(100).lean(),
     activeSubject
-      ? Note.find({ subject: activeSubject._id, ...publishedNoteFilter })
+      ? Note.find({ subject: { $in: activeSubjectIds }, ...publishedNoteFilter })
           .populate('subject', 'code title')
           .sort({ createdAt: -1 })
           .limit(100)
           .lean()
       : [],
-    activeSubject ? Question.countDocuments({ subject: activeSubject._id, ...publishedQuestionFilter }) : 0,
+    activeSubject ? Question.countDocuments({ subject: { $in: activeSubjectIds }, ...publishedQuestionFilter }) : 0,
     activeSubject
       ? Question.aggregate([
-          { $match: { subject: activeSubject._id, ...publishedQuestionFilter, topic: { $type: 'string', $ne: '' } } },
+          { $match: { subject: { $in: activeSubjectIds }, ...publishedQuestionFilter, topic: { $type: 'string', $ne: '' } } },
           { $group: { _id: '$topic', questionCount: { $sum: 1 } } },
           { $sort: { questionCount: -1, _id: 1 } },
           { $limit: 50 },
@@ -149,7 +164,7 @@ export const getPublicCourse = async (slugInput) => {
       : [],
     activeSubject
       ? Question.findOne({
-          subject: activeSubject._id,
+          subject: { $in: activeSubjectIds },
           ...publishedQuestionFilter,
           isShareable: { $ne: false },
         }).select('_id').sort({ _id: 1 }).lean()
@@ -169,10 +184,9 @@ export const getPublicCourse = async (slugInput) => {
     const or = [];
     if (activeSubject.level) or.push({ level: activeSubject.level });
     if (activeSubject.department) or.push({ department: activeSubject.department });
-    const related = await Subject.find({ isActive: true, code: { $ne: code }, $or: or })
+    const related = (await Subject.find({ isActive: true, $or: or })
       .sort({ code: 1 })
-      .limit(6)
-      .lean();
+      .lean()).filter((s) => normalizeCourseSlug(s.code)?.code !== code).slice(0, 6);
     relatedCourses = related.map(relatedCourseView).filter((c) => c.slug);
   }
 
@@ -240,7 +254,7 @@ export const createMaterialRequest = async (slugInput, body = {}, { user = null,
   const { code, slug } = requireCourse(slugInput);
   if (body.website) return { accepted: true, courseCode: code, courseSlug: slug };
 
-  const subject = await Subject.findOne({ code, isActive: true }).select('_id').lean();
+  const subject = await Subject.findOne({ code: courseCodeVariantRegex(code), isActive: true }).select('_id').lean();
   const ipHash = ip
     ? crypto.createHash('sha256').update(`${config.JWT_ACCESS_SECRET}:${ip}`).digest('hex')
     : undefined;

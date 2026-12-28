@@ -5,6 +5,7 @@ process.env.NODE_ENV = 'test';
 
 const {
   normalizeCourseSlug,
+  courseCodeVariantRegex,
   publicBookView,
   publicNoteView,
   buildSitemapXml,
@@ -25,6 +26,13 @@ describe('course slug normalisation', () => {
     assert.deepEqual(normalizeCourseSlug('gst112'), {
       code: 'GST112', slug: 'gst-112', displayCode: 'GST 112',
     });
+  });
+
+  it('matches legacy stored code variants but not other courses', () => {
+    const pattern = courseCodeVariantRegex('CHM102');
+    for (const stored of ['CHM102', 'CHM 102', 'chm-102', ' CHM_102 ']) assert.match(stored, pattern);
+    for (const other of ['CHM101', 'CHM1020', 'PHY102']) assert.doesNotMatch(other, pattern);
+    assert.equal(courseCodeVariantRegex('nope'), null);
   });
 
   it('rejects anything that is not a course code', () => {
