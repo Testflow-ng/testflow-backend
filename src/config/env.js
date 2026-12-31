@@ -53,6 +53,8 @@ const schema = z.object({
   // --- Ads Manager (testflow.com.ng/ads) ---
   ADS_CLIENT_URL: z.preprocess((v) => (v === '' ? undefined : v), z.string().url().optional()),
   ADS_JOBS_ENABLED: z.enum(['true', 'false']).default('true'),
+  // Testflow for Everyone moved to Testflow Studio. 'true' opens its API again.
+  EVERYONE_ENABLED: z.enum(['true', 'false']).default('false'),
   ADS_EVENT_SECRET: z.string().min(32).optional(),
   PAYMENT_PROVIDER: z.enum(['paystack', 'none']).default('paystack'),
   PAYSTACK_SECRET_KEY: z.string().optional(),

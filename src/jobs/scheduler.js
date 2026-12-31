@@ -34,8 +34,9 @@ export const startSubscriptionScheduler = () => {
   timers.push(setTimeout(safe(runSubscriptionReminderJob, 'subscription-expiry-reminder'), 15_000));
   // Lifecycle transitions (active -> past_due -> expired, scheduled downgrades) hourly under
   // a lease lock; first pass shortly after boot catches anything missed while down.
-  timers.push(setInterval(safe(runSubscriptionLifecycleJob, 'subscription-lifecycle'), 60 * 60 * 1000));
-  timers.push(setTimeout(safe(runSubscriptionLifecycleJob, 'subscription-lifecycle'), 20_000));
+  // Off with the rest of Testflow for Everyone: it emails organisers about plans they now have on Studio.
+  if (config.EVERYONE_ENABLED === 'true') timers.push(setInterval(safe(runSubscriptionLifecycleJob, 'subscription-lifecycle'), 60 * 60 * 1000));
+  if (config.EVERYONE_ENABLED === 'true') timers.push(setTimeout(safe(runSubscriptionLifecycleJob, 'subscription-lifecycle'), 20_000));
   // Withdrawal reconciliation (unknown provider outcomes) every 15 minutes.
   timers.push(setInterval(safe(runWithdrawalReconcileJob, 'withdrawal-reconcile'), 15 * 60 * 1000));
   timers.push(setTimeout(safe(runWithdrawalReconcileJob, 'withdrawal-reconcile'), 25_000));

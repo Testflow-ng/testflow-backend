@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { config } from '../config/env.js';
 import authRoutes from './auth.routes.js';
 import subjectRoutes from './subject.routes.js';
 import questionRoutes from './question.routes.js';
@@ -31,10 +32,14 @@ import eventsRoutes from './events.routes.js';
 
 const router = Router();
 
+// Testflow for Everyone is now Testflow Studio (2026-12-31), so its API answers 404. EVERYONE_ENABLED=true brings it back.
+// Its tests still run. Admin pages keep reading the old records, and the central Paystack webhook still settles late payments.
+const everyoneOpen = config.EVERYONE_ENABLED === 'true' || config.isTest;
+
 router.use('/public', publicRoutes);
 router.use('/events', eventsRoutes);
 // The tenant site API, i.e. the calls the frontend makes on an organisation's own address.
-router.use('/v1/public', tenantRoutes);
+if (everyoneOpen) router.use('/v1/public', tenantRoutes);
 router.use('/auth', authRoutes);
 router.use('/subjects', subjectRoutes);
 // The Hall of Fame overall board, across every subject.
@@ -67,15 +72,15 @@ router.use('/webhooks', webhooksRoutes);
 router.use('/admin/ads', adminAdsRoutes); // before '/admin' so it is matched first
 router.use('/admin/command', adminCommandRoutes); // before '/admin' so it is matched first
 router.use('/admin', adminRoutes);
-router.use('/everybody', everybodyRoutes);
-router.use('/v1/everybody', everybodyRoutes);
+if (everyoneOpen) router.use('/everybody', everybodyRoutes);
+if (everyoneOpen) router.use('/v1/everybody', everybodyRoutes);
 // Same prefix: the subscription routes carry their own `/organizations/:organizationId/...` and
 // `/subscriptions/webhook` paths, so they sit beside `everybodyRoutes` rather than under it.
-router.use('/v1/everybody', everybodySubscriptionRoutes);
+if (everyoneOpen) router.use('/v1/everybody', everybodySubscriptionRoutes);
 // The site builder, the console (exams, questions, students, library, money, domains) and the flat
 // aliases (`/banks`, `/plans`, `/subscription`, `/payments`) all answer under the same prefix.
-router.use('/v1/everybody', siteRoutes);
-router.use('/v1/everybody', orgConsoleRoutes);
+if (everyoneOpen) router.use('/v1/everybody', siteRoutes);
+if (everyoneOpen) router.use('/v1/everybody', orgConsoleRoutes);
 router.use('/v1/admin/everybody', adminOrgRoutes);
 
 export default router;
